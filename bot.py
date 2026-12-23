@@ -2,7 +2,9 @@ import asyncio
 import html
 import os
 import random
+import sqlite3
 from typing import Any, Awaitable, Callable, Dict
+from urllib.parse import quote
 
 from aiohttp import web
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
@@ -151,9 +153,9 @@ REFERRAL_DB_PATH = os.getenv("REFERRAL_DB_PATH", "referrals.sqlite3")
 
 
 def init_referral_db() -> None:
-    import sqlite3
     with sqlite3.connect(REFERRAL_DB_PATH) as conn:
-        conn.execute("""
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS referral_users (
                 user_id INTEGER PRIMARY KEY,
                 invited_by INTEGER,
@@ -161,13 +163,13 @@ def init_referral_db() -> None:
                 username TEXT NOT NULL,
                 joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """)
+            """
+        )
         conn.commit()
 
 
 def register_referral(user: Any, referrer_id: int | None) -> bool:
     """Yangi foydalanuvchini bir marta yozadi; o‘zini taklif qilish hisoblanmaydi."""
-    import sqlite3
     if not user or user.is_bot:
         return False
     inviter = referrer_id if referrer_id and referrer_id != user.id else None
@@ -186,7 +188,6 @@ def register_referral(user: Any, referrer_id: int | None) -> bool:
 
 
 def referral_count(user_id: int) -> int:
-    import sqlite3
     with sqlite3.connect(REFERRAL_DB_PATH) as conn:
         row = conn.execute(
             "SELECT COUNT(*) FROM referral_users WHERE invited_by = ?", (user_id,)
@@ -195,6 +196,7 @@ def referral_count(user_id: int) -> int:
 
 
 init_referral_db()
+
 
 def remember_reply_target(admin_message_id: int, target_user_id: int) -> None:
     REPLY_TARGET_USERS[admin_message_id] = target_user_id
@@ -399,7 +401,9 @@ async def admin_get_mod_link(message: Message) -> None:
         None,
     )
     if not matched:
-        await message.answer("⚠️ Bunday nomli o‘yin topilmadi. <code>/mod</code> deb yozib ro‘yxatni ko‘ring.")
+        await message.answer(
+            "⚠️ Bunday nomli o‘yin topilmadi. <code>/mod</code> deb yozib ro‘yxatni ko‘ring."
+        )
         return
 
     game_name, mod_url = matched
@@ -556,11 +560,14 @@ async def show_referral(message: Message, state: FSMContext, bot: Bot) -> None:
         f"<code>{html.escape(link)}</code>\n\n"
         "🚕 Do‘stlaringizni taklif qiling va Taksi Toshkent hamjamiyatini kengaytiring!"
     )
-    share_url = f"https://t.me/share/url?url={link}&text=Taksi%20Toshkent%20botiga%20qo‘shiling!"
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📨 Do‘stga yuborish", url=share_url)],
-        [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=CHANNEL_URL)],
-    ])
+    share_text = quote("Taksi Toshkent botiga qo‘shiling!")
+    share_url = f"https://t.me/share/url?url={quote(link, safe='')}&text={share_text}"
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📨 Do‘stga yuborish", url=share_url)],
+            [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=CHANNEL_URL)],
+        ]
+    )
     await message.answer(text, reply_markup=keyboard)
 
 
