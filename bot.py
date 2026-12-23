@@ -41,8 +41,8 @@ MOD_PRICE = "10 000 so‘m"
 # Barcha o'yin modlari (bitta bo'lim ichida)
 GAME_MODS: dict[str, str] = {
     "Taksi Toshkent": "https://cloud.mail.ru/public/c1Nf/SafWi1Njj",
-    "Car Parking": "https://cloud.mail.ru/public/3nMW/zssfvi1cG",
-    "Clash of Clans": "https://happymod.cloud/null-mod/com.supercell.clashofclans/",
+    "Car Parking": "https://an1.com/file_6842-dw.html",
+    "Clash of Clans": "https://an1.com/5101-clash-of-clans-strategy-free-online-mod-apk.html",
     "Dream League Soccer": "https://happymod.cloud/null-mod/com.firsttouchgames.dls7/",
     "8 Ball Pool": "https://happymod.cloud/null-mod/com.miniclip.eightballpool/",
 }
