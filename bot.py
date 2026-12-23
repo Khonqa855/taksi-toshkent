@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import html
+import io
 import os
 import random
 import sqlite3
@@ -14,6 +16,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -80,17 +83,17 @@ GAME_SELECTED_TEXT = (
     f"💰 Narx: <b>{MOD_PRICE}</b>\n"
     f"💳 Karta: <code>{CARD_NUMBER}</code>\n"
     f"👤 Egasi: <b>{CARD_HOLDER}</b>\n\n"
-    "To‘lov amalga oshirilgach, chek (rasm yoki izoh) ni shu yerga yuboring 👇"
+    "To‘lov amalga oshirilgach, chek (rasm yoki skrinshot) ni shu yerga yuboring 👇"
 )
 
 BUY_ACCEPTED_VARIANTS = [
     (
         "✅ <b>To‘lov cheki qabul qilindi!</b>\n\n"
-        f"Tekshiruvdan so‘ng mod havolasi <b>{ADMIN_HANDLE}</b> orqali yuboriladi 🙏"
+        f"Tekshiruvdan so‘ng mod havolasi <b>{ADMIN_HANDLE}</b> orqali shu yerga yuboriladi 🙏"
     ),
     (
         "🧾 <b>Arizangiz ro‘yxatga olindi!</b>\n\n"
-        f"Chek ko‘rib chiqilgach, <b>{ADMIN_HANDLE}</b> siz bilan bog‘lanib havolani beradi."
+        f"Chek ko‘rib chiqilgach, <b>{ADMIN_HANDLE}</b> sizga havolani yuboradi."
     ),
 ]
 
@@ -147,12 +150,11 @@ ALL_NAV_BUTTONS = set(MENU_BUTTONS) | set(GAME_BUTTONS) | {CANCEL_BUTTON}
 REPLY_TARGET_USERS: dict[int, int] = {}
 MAX_REPLY_MAP_SIZE = 5000
 
-
-# --- DO‘ST TAKLIF QILISH ---
+# --- BAZA (REFERAL + CHEK XESHLARI) ---
 REFERRAL_DB_PATH = os.getenv("REFERRAL_DB_PATH", "referrals.sqlite3")
 
 
-def init_referral_db() -> None:
+def init_db() -> None:
     with sqlite3.connect(REFERRAL_DB_PATH) as conn:
         conn.execute(
             """
@@ -165,7 +167,40 @@ def init_referral_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS receipt_hashes (
+                file_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                game_name TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         conn.commit()
+
+
+def check_and_save_receipt_hash(
+    file_hash: str, user_id: int, game_name: str
+) -> tuple[bool, str]:
+    """Chek rasmi avval yuborilganini tekshiradi.
+    Agar yangi bo'lsa saqlaydi va (False, "") qaytaradi.
+    Agar avval yuborilgan bo'lsa (True, eski_ma'lumot) qaytaradi.
+    """
+    with sqlite3.connect(REFERRAL_DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT user_id, game_name, created_at FROM receipt_hashes WHERE file_hash = ?",
+            (file_hash,),
+        ).fetchone()
+        if row:
+            old_uid, old_game, old_time = row
+            return True, f"ID: <code>{old_uid}</code> | O‘yin: <b>{html.escape(old_game)}</b> | Vaqt: {old_time}"
+        conn.execute(
+            "INSERT INTO receipt_hashes (file_hash, user_id, game_name) VALUES (?, ?, ?)",
+            (file_hash, user_id, game_name),
+        )
+        conn.commit()
+        return False, ""
 
 
 def register_referral(user: Any, referrer_id: int | None) -> bool:
@@ -195,7 +230,7 @@ def referral_count(user_id: int) -> int:
     return int(row[0] if row else 0)
 
 
-init_referral_db()
+init_db()
 
 
 def remember_reply_target(admin_message_id: int, target_user_id: int) -> None:
@@ -243,6 +278,23 @@ def community_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def admin_receipt_keyboard(user_id: int, game_index: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Tasdiqlash (Mod berish)",
+                    callback_data=f"pay_ok:{user_id}:{game_index}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Rad etish (Soxta)",
+                    callback_data=f"pay_no:{user_id}:{game_index}",
+                ),
+            ]
+        ]
+    )
+
+
 async def send_sticker_safe(message: Message, sticker_id: str) -> None:
     if sticker_id:
         await message.answer_sticker(sticker=sticker_id)
@@ -266,13 +318,18 @@ def describe_user_input(message: Message) -> str:
 
 
 async def notify_admin_with_reply_map(
-    bot: Bot, source_message: Message, notice_html: str
+    bot: Bot,
+    source_message: Message,
+    notice_html: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     """Adminga xabar yuboradi va Reply ishlashi uchun message_id -> user_id ni bog'laydi."""
     if not source_message.from_user or source_message.from_user.id == ADMIN_ID:
         return
 
-    sent = await bot.send_message(chat_id=ADMIN_ID, text=notice_html)
+    sent = await bot.send_message(
+        chat_id=ADMIN_ID, text=notice_html, reply_markup=reply_markup
+    )
     remember_reply_target(sent.message_id, source_message.from_user.id)
 
     if not source_message.text:
@@ -382,7 +439,7 @@ dp = Dispatcher()
 dp.message.outer_middleware(AdminActivityMiddleware())
 
 
-# --- FAQAT ADMIN (ADMIN_ID) BUYRUQLARI VA REPLY JAVOBLARI ---
+# --- FAQAT ADMIN (ADMIN_ID) BUYRUQLARI, TUGMALARI VA REPLY JAVOBLARI ---
 @dp.message(F.from_user.id == ADMIN_ID, Command("mod"))
 async def admin_get_mod_link(message: Message) -> None:
     parts = (message.text or "").split(maxsplit=1)
@@ -411,6 +468,58 @@ async def admin_get_mod_link(message: Message) -> None:
         f"🎮 <b>{html.escape(game_name)}</b>\n"
         f"🔗 Havola: {html.escape(mod_url)}"
     )
+
+
+@dp.callback_query(F.from_user.id == ADMIN_ID, F.data.startswith(("pay_ok:", "pay_no:")))
+async def admin_handle_receipt_decision(call: CallbackQuery, bot: Bot) -> None:
+    parts = (call.data or "").split(":")
+    if len(parts) != 3:
+        await call.answer("Xato ma'lumot", show_alert=True)
+        return
+
+    action, user_id_str, game_idx_str = parts
+    try:
+        target_user_id = int(user_id_str)
+        game_idx = int(game_idx_str)
+        game_name = GAME_BUTTONS[game_idx]
+        mod_url = GAME_MODS[game_name]
+    except (ValueError, IndexError):
+        await call.answer("O‘yin yoki foydalanuvchi topilmadi", show_alert=True)
+        return
+
+    try:
+        if action == "pay_ok":
+            await bot.send_message(
+                chat_id=target_user_id,
+                text=(
+                    f"✅ <b>To‘lovingiz tasdiqlandi!</b>\n\n"
+                    f"🎮 O‘yin: <b>{html.escape(game_name)}</b>\n"
+                    f"🔗 Mod havolasi:\n{html.escape(mod_url)}\n\n"
+                    "Yaxshi o‘yin tilaymiz! 🚕"
+                ),
+            )
+            status_text = "✅ <b>HOLAT: TASDIQLANDI (Mod yuborildi)</b>"
+            await call.answer("Tasdiqlandi va mod yuborildi!")
+        else:
+            await bot.send_message(
+                chat_id=target_user_id,
+                text=(
+                    "❌ <b>To‘lov chekingiz rad etildi!</b>\n\n"
+                    "Yuborilgan chek soxta, noto‘g‘ri yoki avval ishlatilgan bo‘lishi mumkin.\n"
+                    f"Savol bo‘lsa adminga murojaat qiling: {ADMIN_HANDLE}"
+                ),
+            )
+            status_text = "❌ <b>HOLAT: RAD ETILDI (Soxta/Noto‘g‘ri)</b>"
+            await call.answer("Rad etildi!")
+
+        if call.message and isinstance(call.message, Message):
+            old_text = call.message.html_text or ""
+            await call.message.edit_text(
+                text=f"{old_text}\n\n{status_text}",
+                reply_markup=None,
+            )
+    except Exception as exc:
+        await call.answer(f"Xatolik: {exc}", show_alert=True)
 
 
 @dp.message(F.from_user.id == ADMIN_ID, F.reply_to_message)
@@ -491,17 +600,54 @@ async def select_game(message: Message, state: FSMContext) -> None:
 @dp.message(UserFlow.waiting_payment, ~F.text.in_(ALL_NAV_BUTTONS))
 async def buy_mod_finish(message: Message, state: FSMContext, bot: Bot) -> None:
     data = await state.get_data()
-    selected_game = html.escape(str(data.get("selected_game") or "Noma'lum"))
+    raw_game = str(data.get("selected_game") or GAME_BUTTONS[0])
+    selected_game = html.escape(raw_game)
+    game_index = GAME_BUTTONS.index(raw_game) if raw_game in GAME_BUTTONS else 0
     await state.clear()
+
+    # --- CHEKNI BEPUL TEKSHIRISH (SHA-256 XESH) ---
+    check_status = "🟡 <b>Chek holati:</b> Rasm yuborilmagan (faqat matn/izoh) — qo‘lda tekshiring!"
+    user_id = message.from_user.id if message.from_user else 0
+
+    file_id_to_check = None
+    if message.photo:
+        file_id_to_check = message.photo[-1].file_id
+    elif message.document and (message.document.mime_type or "").startswith("image/"):
+        file_id_to_check = message.document.file_id
+
+    if file_id_to_check:
+        try:
+            tg_file = await bot.get_file(file_id_to_check)
+            if tg_file.file_path:
+                buf = io.BytesIO()
+                await bot.download_file(tg_file.file_path, destination=buf)
+                file_hash = hashlib.sha256(buf.getvalue()).hexdigest()
+                is_dup, dup_info = check_and_save_receipt_hash(
+                    file_hash, user_id, raw_game
+                )
+                if is_dup:
+                    check_status = (
+                        "🚨 <b>SHUBHALI / TAKRORIY CHEK!</b>\n"
+                        f"Ushbu rasm avval ham yuborilgan:\n{dup_info}"
+                    )
+                else:
+                    check_status = (
+                        "🟢 <b>Tekshiruv:</b> Yangi rasm (avval yuborilmagan). "
+                        "Baribir kartangizga pul tushganini tekshirib tasdiqlang."
+                    )
+        except Exception as exc:
+            check_status = f"⚠️ <b>Rasmni tekshirishda xato:</b> {html.escape(str(exc))}"
 
     payment_notice = (
         "💳 <b>Yangi to‘lov arizasi</b>\n"
         f"{user_info_text(message)}\n"
         f"🎮 Tanlangan o‘yin: <b>{selected_game}</b>\n"
         f"📝 Ma'lumot: {describe_user_input(message)}\n\n"
-        "<i>Javob berish uchun ushbu xabarga Reply qiling.</i>"
+        f"{check_status}\n\n"
+        "<i>Javob berish uchun tugmalardan foydalaning yoki Reply qiling.</i>"
     )
-    await notify_admin_with_reply_map(bot, message, payment_notice)
+    markup = admin_receipt_keyboard(user_id, game_index) if user_id else None
+    await notify_admin_with_reply_map(bot, message, payment_notice, reply_markup=markup)
 
     await send_sticker_safe(message, ORDER_STICKER_ID)
     await message.answer(random.choice(BUY_ACCEPTED_VARIANTS), reply_markup=main_menu())
