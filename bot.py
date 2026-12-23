@@ -38,13 +38,17 @@ CARD_NUMBER = "4073 4200 1546 5473"
 CARD_HOLDER = "R.K"
 MOD_PRICE = "10 000 so‘m"
 
-# Barcha o'yin modlari (bitta bo'lim ichida)
+# Barcha o'yin modlari (Taksi Toshkent + yangi qo'shilganlar)
 GAME_MODS: dict[str, str] = {
     "Taksi Toshkent": "https://cloud.mail.ru/public/c1Nf/SafWi1Njj",
-    "Car Parking": "https://an1.com/file_6842-dw.html",
-    "Clash of Clans": "https://an1.com/5101-clash-of-clans-strategy-free-online-mod-apk.html",
-    "Dream League Soccer": "https://happymod.cloud/null-mod/com.firsttouchgames.dls7/",
-    "8 Ball Pool": "https://happymod.cloud/null-mod/com.miniclip.eightballpool/",
+    "Stick War Legacy": "https://happymod.cloud/download-stick-war-legacy-mod-unlimited-gems-2026-1-483-mod/com.maxgames.stickwarlegacy/",
+    "Axes in Motion Racing": "https://happymod.cloud/axesinmotion-racing-mod-apk-7-8-5-mod/com.aim.racing/",
+    "Roblox": "https://happymod.cloud/roblox-mod-apk-2-701-966-v2-702-613-mod/com.roblox.client/",
+    "Brawl Stars": "https://happymod.cloud/brawl-stars-mod-apk-64-226-unlimited-money-mod/com.supercell.brawlstars/",
+    "Subway Surfers": "https://happymod.cloud/subway-surfers-3-59-2-mod-menu-mod/com.kiloo.subwaysurf/",
+    "Minecraft": "https://happymod.cloud/download-minecraft-mod-menu-1-26-10-26-mod/com.mojang.minecraftpe/",
+    "Truckers of Europe 3": "https://happymod.cloud/download-truckers-of-europe-3-mod-unlimited-money-0-49-9-mod/com.WandaSoftware.TruckersofEurope3/",
+    "GTA San Andreas": "https://happymod.cloud/download-grand-theft-auto-san-andreas-mod-unlimited-money-2-11-277-mod/com.rockstargames.gtasa/",
 }
 
 CHANNEL_URL = "https://t.me/taksi_toshkent_n1"
