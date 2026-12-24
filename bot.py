@@ -36,7 +36,7 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "2021589980"))
 
 CARD_NUMBER = "4073 4200 1546 5473"
 CARD_HOLDER = "R.K"
-MOD_PRICE = "10 000 so‘m"
+MOD_PRICE = "5 000 so‘m"
 
 # Barcha o'yin modlari (Taksi Toshkent + yangi qo'shilganlar)
 GAME_MODS: dict[str, str] = {
@@ -61,7 +61,7 @@ ORDER_STICKER_ID = ""
 QUESTION_STICKER_ID = ""
 
 MENU_BUTTONS = [
-    "🎮 O‘yin modlari (10 ming)",
+    "🎮 O‘yin modlari (5 ming)",
     "💳 To‘lov rekvizitlari",
     "❓ Savol berish",
     "🏆 Kanal va hurmat",
