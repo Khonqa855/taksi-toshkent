@@ -1,753 +1,822 @@
+
 import asyncio
 import hashlib
 import html
-import io
+import logging
 import os
 import random
+import secrets
 import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict
 from urllib.parse import quote
 
+from dotenv import load_dotenv
 from aiohttp import web
-from aiogram import BaseMiddleware, Bot, Dispatcher, F
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    Message,
-    ReplyKeyboardMarkup,
-    TelegramObject,
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+    KeyboardButton, Message, ReplyKeyboardMarkup, TelegramObject
 )
 
-# --- SOZLAMALAR (CONFIG QISMI) ---
-BOT_NAME = "Taksi Toshkent Mod Boti 🚕"
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+load_dotenv()
 
-BOT_TOKEN = os.getenv(
-    "BOT_TOKEN", ""
-).strip()
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
 
-ADMIN_ID = int(os.getenv("ADMIN_ID", "2021589980"))
+@dataclass(frozen=True)
+class Config:
+    bot_token: str = os.getenv("BOT_TOKEN", "").strip()
+    admin_id: int = _int_env("ADMIN_ID", 2021589980)
+    db_path: str = os.getenv("DB_PATH", "modstore.sqlite3")
+    legacy_db_path: str = os.getenv("LEGACY_DB_PATH", "referrals.sqlite3")
+    card_number: str = os.getenv("CARD_NUMBER", "4073 4200 1546 5473")
+    card_holder: str = os.getenv("CARD_HOLDER", "R.K")
+    default_price: int = _int_env("DEFAULT_PRICE", 5000)
+    channel_url: str = os.getenv("CHANNEL_URL", "https://t.me/taksi_toshkent_n1")
+    chat_url: str = os.getenv("CHAT_URL", "https://t.me/+B_ertA8edFkwOTcy")
+    admin_handle: str = os.getenv("ADMIN_HANDLE", "@OtabekWeb")
+    support_handle: str = os.getenv("SUPPORT_HANDLE", "@OtabekWeb")
+    port: int = _int_env("PORT", 8080)
+    click_merchant_id: str = os.getenv("CLICK_MERCHANT_ID", "")
+    click_service_id: str = os.getenv("CLICK_SERVICE_ID", "")
+    click_secret_key: str = os.getenv("CLICK_SECRET_KEY", "")
+    payme_merchant_id: str = os.getenv("PAYME_MERCHANT_ID", "")
+    payme_key: str = os.getenv("PAYME_KEY", "")
+    public_base_url: str = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
-CARD_NUMBER = "4073 4200 1546 5473"
-CARD_HOLDER = "R.K"
-MOD_PRICE = "5 000 so‘m"
+config = Config()
 
-# Barcha o'yin modlari (Taksi Toshkent + yangi qo'shilganlar)
-GAME_MODS: dict[str, str] = {
-    "Taksi Toshkent": "https://5mod.ru/igry/arkady/39466-taxi-tashkent-car-simulator-140-mod-money.html",
-    "Stick War Legacy": "https://happymod.cloud/download-stick-war-legacy-mod-unlimited-gems-2026-1-483-mod/com.maxgames.stickwarlegacy/",
-    "Axes in Motion Racing": "https://happymod.cloud/axesinmotion-racing-mod-apk-7-8-5-mod/com.aim.racing/",
-    "Roblox": "https://happymod.cloud/roblox-mod-apk-2-701-966-v2-702-613-mod/com.roblox.client/",
-    "Brawl Stars": "https://happymod.cloud/brawl-stars-mod-apk-64-226-unlimited-money-mod/com.supercell.brawlstars/",
-    "Subway Surfers": "https://happymod.cloud/subway-surfers-3-59-2-mod-menu-mod/com.kiloo.subwaysurf/",
-    "Minecraft": "https://happymod.cloud/download-minecraft-mod-menu-1-26-10-26-mod/com.mojang.minecraftpe/",
-    "Truckers of Europe 3": "https://happymod.cloud/download-truckers-of-europe-3-mod-unlimited-money-0-49-9-mod/com.WandaSoftware.TruckersofEurope3/",
-    "GTA San Andreas": "https://happymod.cloud/download-grand-theft-auto-san-andreas-mod-unlimited-money-2-11-277-mod/com.rockstargames.gtasa/",
+
+# ==================== DATABASE ====================
+
+LEGACY_GAMES = {
+    "Taksi Toshkent": ("https://5mod.ru/igry/arkady/39466-taxi-tashkent-car-simulator-140-mod-money.html", "Simulator"),
+    "Stick War Legacy": ("https://happymod.cloud/download-stick-war-legacy-mod-unlimited-gems-2026-1-483-mod/com.maxgames.stickwarlegacy/", "Strategy"),
+    "Axes in Motion Racing": ("https://happymod.cloud/axesinmotion-racing-mod-apk-7-8-5-mod/com.aim.racing/", "Racing"),
+    "Roblox": ("https://happymod.cloud/roblox-mod-apk-2-701-966-v2-702-613-mod/com.roblox.client/", "Other Games"),
+    "Brawl Stars": ("https://happymod.cloud/brawl-stars-mod-apk-64-226-unlimited-money-mod/com.supercell.brawlstars/", "Action"),
+    "Subway Surfers": ("https://happymod.cloud/subway-surfers-3-59-2-mod-menu-mod/com.kiloo.subwaysurf/", "Arcade"),
+    "Minecraft": ("https://happymod.cloud/download-minecraft-mod-menu-1-26-10-26-mod/com.mojang.minecraftpe/", "Other Games"),
+    "Truckers of Europe 3": ("https://happymod.cloud/download-truckers-of-europe-3-mod-unlimited-money-0-49-9-mod/com.WandaSoftware.TruckersofEurope3/", "Simulator"),
+    "GTA San Andreas": ("https://happymod.cloud/download-grand-theft-auto-san-andreas-mod-unlimited-money-2-11-277-mod/com.rockstargames.gtasa/", "Action"),
 }
+CATEGORIES = ["Simulator", "Racing", "Action", "Strategy", "Arcade", "Other Games"]
 
-CHANNEL_URL = "https://t.me/taksi_toshkent_n1"
-CHAT_URL = "https://t.me/+B_ertA8edFkwOTcy"
-CONTACT_HANDLE = "@taksi_toshkent_n1"
-ADMIN_HANDLE = "@OtabekWeb"
-
-START_STICKER_ID = ""
-ORDER_STICKER_ID = ""
-QUESTION_STICKER_ID = ""
-
-MENU_BUTTONS = [
-    "🎮 O‘yin modlari (5 ming)",
-    "💳 To‘lov rekvizitlari",
-    "❓ Savol berish",
-    "🏆 Kanal va hurmat",
-    "🤝 Do‘st taklif qilish",
-]
-
-CANCEL_BUTTON = "❌ Bekor qilish"
-
-WELCOME_TEXT = (
-    "🚕 <b>Taksi Toshkent Mod Boti</b>\n\n"
-    "Assalomu alaykum, hurmatli mehmon!\n"
-    "Kerakli bo‘limni pastdagi menyudan tanlang 👇"
-)
-
-GAMES_MENU_TEXT = (
-    "🎮 <b>O‘yin modlari katalogi</b>\n\n"
-    f"💰 Narx: <b>{MOD_PRICE}</b>\n"
-    "Quyidagi o‘yinlardan birini tanlang 👇"
-)
-
-GAME_SELECTED_TEXT = (
-    "🎮 <b>{game_name} — Mod buyurtma</b>\n\n"
-    f"💰 Narx: <b>{MOD_PRICE}</b>\n"
-    f"💳 Karta: <code>{CARD_NUMBER}</code>\n"
-    f"👤 Egasi: <b>{CARD_HOLDER}</b>\n\n"
-    "To‘lov amalga oshirilgach, chek (rasm yoki skrinshot) ni shu yerga yuboring 👇"
-)
-
-BUY_ACCEPTED_VARIANTS = [
-    (
-        "✅ <b>To‘lov cheki qabul qilindi!</b>\n\n"
-        f"Tekshiruvdan so‘ng mod havolasi <b>{ADMIN_HANDLE}</b> orqali shu yerga yuboriladi 🙏"
-    ),
-    (
-        "🧾 <b>Arizangiz ro‘yxatga olindi!</b>\n\n"
-        f"Chek ko‘rib chiqilgach, <b>{ADMIN_HANDLE}</b> sizga havolani yuboradi."
-    ),
-]
-
-CANCELLED_TEXT = (
-    "↩️ <b>Amal bekor qilindi.</b>\n\n"
-    "Asosiy menyuga qaytdingiz 👇"
-)
-
-CARD_INFO_TEXT = (
-    "💳 <b>To‘lov rekvizitlari</b>\n\n"
-    f"🔢 Karta raqami: <code>{CARD_NUMBER}</code>\n"
-    f"👤 Karta egasi: <b>{CARD_HOLDER}</b>\n"
-    f"💰 Mod narxi: <b>{MOD_PRICE}</b>"
-)
-
-QUESTION_PROMPT_TEXT = (
-    "❓ <b>Savol yuborish</b>\n\n"
-    "Savolingizni batafsil yozib qoldiring 💬\n"
-    f"Bog‘lanish uchun admin: {ADMIN_HANDLE}"
-)
-
-QUESTION_ACCEPTED_VARIANTS = [
-    (
-        "📩 <b>Savolingiz qabul qilindi!</b>\n\n"
-        "Murojaatingiz adminga yuborildi, tez orada javob beramiz 🙏"
-    ),
-    (
-        "✅ <b>Xabaringiz yetkazildi!</b>\n\n"
-        "Savolingiz ko‘rib chiqilmoqda, javob shu yerda paydo bo‘ladi."
-    ),
-    (
-        "📨 <b>Murojaat yuborildi!</b>\n\n"
-        "Qisqa fursatda javob qaytaramiz, kutganingiz uchun rahmat."
-    ),
-]
-
-RESPECT_TEXT = (
-    "🏆 <b>Taksi Toshkent Hamjamiyati</b>\n\n"
-    "Barcha obunachilar va o‘yinchilarga katta hurmat 🚕\n"
-    f"📢 Kanal: {CONTACT_HANDLE}\n"
-    f"👤 Admin: {ADMIN_HANDLE}"
-)
-
-# --- BOT MANTIQI ---
-if not BOT_TOKEN:
-    raise ValueError(
-        "BOT_TOKEN ko‘rsatilmadi! Muhit o‘zgaruvchisiga yoki BOT_TOKEN ga tokenni kiriting."
-    )
-
-GAME_BUTTONS = list(GAME_MODS.keys())
-ALL_NAV_BUTTONS = set(MENU_BUTTONS) | set(GAME_BUTTONS) | {CANCEL_BUTTON}
-
-# Admin xabariga Reply qilinganda qaysi foydalanuvchiga javob yuborishni saqlash
-REPLY_TARGET_USERS: dict[int, int] = {}
-MAX_REPLY_MAP_SIZE = 5000
-
-# --- BAZA (REFERAL + CHEK XESHLARI) ---
-REFERRAL_DB_PATH = os.getenv("REFERRAL_DB_PATH", "referrals.sqlite3")
-
-
-def init_db() -> None:
-    with sqlite3.connect(REFERRAL_DB_PATH) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS referral_users (
-                user_id INTEGER PRIMARY KEY,
-                invited_by INTEGER,
-                full_name TEXT NOT NULL,
-                username TEXT NOT NULL,
-                joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS receipt_hashes (
-                file_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                game_name TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
+@contextmanager
+def db():
+    conn = sqlite3.connect(config.db_path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
+def init_db():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS users(user_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, username TEXT DEFAULT '', joined_at TEXT DEFAULT CURRENT_TIMESTAMP, balance INTEGER NOT NULL DEFAULT 0, is_blocked INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL);
+        CREATE TABLE IF NOT EXISTS games(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, category TEXT NOT NULL DEFAULT 'Other Games', description TEXT DEFAULT '', mod_features TEXT DEFAULT '', version TEXT DEFAULT '', file_size TEXT DEFAULT '', price INTEGER NOT NULL DEFAULT 5000, image_file_id TEXT DEFAULT '', mod_url TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, sales INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT, order_code TEXT UNIQUE NOT NULL, user_id INTEGER NOT NULL, game_id INTEGER NOT NULL, amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', payment_method TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(user_id), FOREIGN KEY(game_id) REFERENCES games(id));
+        CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, method TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', receipt_file_id TEXT DEFAULT '', receipt_hash TEXT DEFAULT '', provider_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(order_id) REFERENCES orders(id));
+        CREATE TABLE IF NOT EXISTS balances(user_id INTEGER PRIMARY KEY, amount INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(user_id));
+        CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, kind TEXT NOT NULL, note TEXT DEFAULT '', admin_id INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS referrals(user_id INTEGER PRIMARY KEY, invited_by INTEGER, full_name TEXT NOT NULL, username TEXT DEFAULT '', joined_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS receipt_hashes(file_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, game_name TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS blocked_users(user_id INTEGER PRIMARY KEY, reason TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS admin_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL, action TEXT NOT NULL, details TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
+        CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+        CREATE INDEX IF NOT EXISTS idx_payments_hash ON payments(receipt_hash);
+        """)
+        for cat in CATEGORIES:
+            c.execute("INSERT OR IGNORE INTO categories(name) VALUES(?)", (cat,))
+        for name, (url, cat) in LEGACY_GAMES.items():
+            c.execute("INSERT OR IGNORE INTO games(name,category,description,mod_features,price,mod_url) VALUES(?,?,?,?,?,?)",
+                      (name, cat, f"{name} uchun MOD versiya.", "MOD imkoniyatlari manba sahifasida ko‘rsatilgan.", config.default_price, url))
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('card_number',?)", (config.card_number,))
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('card_holder',?)", (config.card_holder,))
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('channel_url',?)", (config.channel_url,))
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('support_handle',?)", (config.support_handle,))
+        c.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES(1)")
+    migrate_legacy()
 
-def check_and_save_receipt_hash(
-    file_hash: str, user_id: int, game_name: str
-) -> tuple[bool, str]:
-    """Chek rasmi avval yuborilganini tekshiradi.
-    Agar yangi bo'lsa saqlaydi va (False, "") qaytaradi.
-    Agar avval yuborilgan bo'lsa (True, eski_ma'lumot) qaytaradi.
-    """
-    with sqlite3.connect(REFERRAL_DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT user_id, game_name, created_at FROM receipt_hashes WHERE file_hash = ?",
-            (file_hash,),
-        ).fetchone()
-        if row:
-            old_uid, old_game, old_time = row
-            return True, f"ID: <code>{old_uid}</code> | O‘yin: <b>{html.escape(old_game)}</b> | Vaqt: {old_time}"
-        conn.execute(
-            "INSERT INTO receipt_hashes (file_hash, user_id, game_name) VALUES (?, ?, ?)",
-            (file_hash, user_id, game_name),
-        )
-        conn.commit()
-        return False, ""
+def migrate_legacy():
+    path = Path(config.legacy_db_path)
+    if not path.exists() or str(path.resolve()) == str(Path(config.db_path).resolve()):
+        return
+    try:
+        old = sqlite3.connect(str(path))
+        old.row_factory = sqlite3.Row
+        with db() as new:
+            tables = {r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "referral_users" in tables:
+                for r in old.execute("SELECT user_id,invited_by,full_name,username,joined_at FROM referral_users"):
+                    new.execute("INSERT OR IGNORE INTO referrals(user_id,invited_by,full_name,username,joined_at) VALUES(?,?,?,?,?)",
+                                tuple(r))
+                    new.execute("INSERT OR IGNORE INTO users(user_id,full_name,username) VALUES(?,?,?)",
+                                (r["user_id"], r["full_name"], r["username"]))
+            if "receipt_hashes" in tables:
+                for r in old.execute("SELECT file_hash,user_id,game_name,created_at FROM receipt_hashes"):
+                    new.execute("INSERT OR IGNORE INTO receipt_hashes(file_hash,user_id,game_name,created_at) VALUES(?,?,?,?)", tuple(r))
+        old.close()
+    except sqlite3.Error:
+        # Keep the legacy database untouched; migration can be retried after fixing access/schema.
+        return
 
-
-def register_referral(user: Any, referrer_id: int | None) -> bool:
-    """Yangi foydalanuvchini bir marta yozadi; o‘zini taklif qilish hisoblanmaydi."""
+def register_user(user, referrer_id=None):
     if not user or user.is_bot:
         return False
     inviter = referrer_id if referrer_id and referrer_id != user.id else None
-    with sqlite3.connect(REFERRAL_DB_PATH) as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM referral_users WHERE user_id = ?", (user.id,)
-        ).fetchone()
-        if exists:
+    with db() as c:
+        c.execute("INSERT OR IGNORE INTO users(user_id,full_name,username) VALUES(?,?,?)",
+                  (user.id, user.full_name or "Foydalanuvchi", user.username or ""))
+        row = c.execute("SELECT 1 FROM referrals WHERE user_id=?", (user.id,)).fetchone()
+        if row:
             return False
-        conn.execute(
-            "INSERT INTO referral_users (user_id, invited_by, full_name, username) VALUES (?, ?, ?, ?)",
-            (user.id, inviter, user.full_name or "Foydalanuvchi", user.username or ""),
-        )
-        conn.commit()
+        c.execute("INSERT INTO referrals(user_id,invited_by,full_name,username) VALUES(?,?,?,?)",
+                  (user.id, inviter, user.full_name or "Foydalanuvchi", user.username or ""))
         return inviter is not None
 
+def get_setting(key, default=""):
+    with db() as c:
+        row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
 
-def referral_count(user_id: int) -> int:
-    with sqlite3.connect(REFERRAL_DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM referral_users WHERE invited_by = ?", (user_id,)
-        ).fetchone()
-    return int(row[0] if row else 0)
+def set_setting(key, value):
+    with db() as c:
+        c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+def get_game(game_id):
+    with db() as c:
+        return c.execute("SELECT * FROM games WHERE id=? AND visible=1", (game_id,)).fetchone()
+
+def get_games(category=None, search=None, order="created_at DESC", limit=8, offset=0):
+    allowed = {"created_at DESC", "sales DESC", "price ASC", "price DESC"}
+    order = order if order in allowed else "created_at DESC"
+    sql = "SELECT * FROM games WHERE visible=1"
+    args = []
+    if category:
+        sql += " AND category=?"; args.append(category)
+    if search:
+        sql += " AND name LIKE ?"; args.append(f"%{search}%")
+    sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
+    args += [limit, offset]
+    with db() as c:
+        return c.execute(sql, args).fetchall()
+
+def create_order(user_id, game_id):
+    import secrets
+    with db() as c:
+        game = c.execute("SELECT * FROM games WHERE id=? AND visible=1", (game_id,)).fetchone()
+        if not game: raise ValueError("O‘yin topilmadi.")
+        code = "MG" + secrets.token_hex(4).upper()
+        cur = c.execute("INSERT INTO orders(order_code,user_id,game_id,amount) VALUES(?,?,?,?)",
+                        (code, user_id, game_id, game["price"]))
+        return cur.lastrowid, code, game["price"]
+
+def get_order(order_id):
+    with db() as c:
+        return c.execute("SELECT o.*,g.name game_name,g.mod_url FROM orders o JOIN games g ON g.id=o.game_id WHERE o.id=?", (order_id,)).fetchone()
+
+def create_payment(order_id, user_id, amount, method, file_id="", file_hash=""):
+    with db() as c:
+        if file_hash and c.execute("SELECT 1 FROM receipt_hashes WHERE file_hash=?", (file_hash,)).fetchone():
+            raise ValueError("Bu chek avval yuborilgan.")
+        cur = c.execute("INSERT INTO payments(order_id,user_id,amount,method,receipt_file_id,receipt_hash) VALUES(?,?,?,?,?,?)",
+                        (order_id,user_id,amount,method,file_id,file_hash))
+        if file_hash:
+            order = c.execute("SELECT g.name FROM orders o JOIN games g ON g.id=o.game_id WHERE o.id=?", (order_id,)).fetchone()
+            c.execute("INSERT INTO receipt_hashes(file_hash,user_id,game_name) VALUES(?,?,?)", (file_hash,user_id,order["name"] if order else "Balans"))
+        c.execute("UPDATE orders SET status='review',payment_method=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (method,order_id))
+        return cur.lastrowid
+
+def decide_order(order_id, approved, admin_id):
+    with db() as c:
+        row = c.execute("SELECT o.*,g.mod_url,g.name game_name FROM orders o JOIN games g ON g.id=o.game_id WHERE o.id=?", (order_id,)).fetchone()
+        if not row or row["status"] not in ("pending","review"): return None
+        status = "paid" if approved else "rejected"
+        c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (status,order_id))
+        c.execute("UPDATE payments SET status=? WHERE order_id=? AND status='pending'", (status,order_id))
+        if approved: c.execute("UPDATE games SET sales=sales+1 WHERE id=?", (row["game_id"],))
+        c.execute("INSERT INTO admin_logs(admin_id,action,details) VALUES(?,?,?)", (admin_id,"order_decision",f"{row['order_code']}:{status}"))
+        return dict(row)
+
+def mark_order_done(order_id):
+    with db() as c:
+        c.execute("UPDATE orders SET status='done',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='paid'", (order_id,))
+
+def add_balance(user_id, amount, kind, note="", admin_id=0):
+    if amount <= 0: raise ValueError("Summa musbat bo‘lishi kerak.")
+    with db() as c:
+        c.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (amount,user_id))
+        if c.total_changes == 0: raise ValueError("Foydalanuvchi topilmadi.")
+        c.execute("INSERT INTO balances(user_id,amount) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET amount=amount+excluded.amount,updated_at=CURRENT_TIMESTAMP", (user_id,amount))
+        c.execute("INSERT INTO balance_transactions(user_id,amount,kind,note,admin_id) VALUES(?,?,?,?,?)", (user_id,amount,kind,note,admin_id))
+
+def buy_with_balance(user_id, game_id):
+    with db() as c:
+        game = c.execute("SELECT * FROM games WHERE id=? AND visible=1", (game_id,)).fetchone()
+        user = c.execute("SELECT balance FROM users WHERE user_id=?", (user_id,)).fetchone()
+        if not game or not user: raise ValueError("Ma’lumot topilmadi.")
+        if user["balance"] < game["price"]: raise ValueError("Balans yetarli emas.")
+        c.execute("UPDATE users SET balance=balance-? WHERE user_id=?", (game["price"],user_id))
+        c.execute("INSERT INTO balance_transactions(user_id,amount,kind,note) VALUES(?,?,?,?)", (user_id,-game["price"],"purchase",game["name"]))
+        code = "MG" + __import__("secrets").token_hex(4).upper()
+        cur = c.execute("INSERT INTO orders(order_code,user_id,game_id,amount,status,payment_method) VALUES(?,?,?,?,?,?)",
+                        (code,user_id,game_id,game["price"],"done","balance"))
+        c.execute("UPDATE games SET sales=sales+1 WHERE id=?", (game_id,))
+        return dict(game), code
+
+def profile(user_id):
+    with db() as c:
+        return c.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
+
+def referral_total(user_id):
+    with db() as c:
+        return c.execute("SELECT COUNT(*) n FROM referrals WHERE invited_by=?", (user_id,)).fetchone()["n"]
+
+def user_orders(user_id, limit=10):
+    with db() as c:
+        return c.execute("SELECT o.*,g.name game_name FROM orders o JOIN games g ON g.id=o.game_id WHERE user_id=? ORDER BY o.id DESC LIMIT ?", (user_id,limit)).fetchall()
+
+def admin_stats():
+    with db() as c:
+        return dict(c.execute("""SELECT
+        (SELECT COUNT(*) FROM users) users,
+        (SELECT COUNT(*) FROM users WHERE date(joined_at)=date('now')) today_users,
+        (SELECT COUNT(*) FROM orders) orders,
+        (SELECT COUNT(*) FROM orders WHERE date(created_at)=date('now')) today_orders,
+        (SELECT COALESCE(SUM(amount),0) FROM orders WHERE status IN ('paid','done')) revenue,
+        (SELECT COUNT(*) FROM orders WHERE status IN ('pending','review')) pending""").fetchone())
+
+def admin_games():
+    with db() as c:
+        return c.execute("SELECT * FROM games ORDER BY id DESC").fetchall()
+
+def set_game_price(game_id, price):
+    with db() as c: c.execute("UPDATE games SET price=? WHERE id=?", (price,game_id))
+
+def add_game(name, category, price, url, description=""):
+    with db() as c:
+        c.execute("INSERT INTO games(name,category,price,mod_url,description) VALUES(?,?,?,?,?)", (name,category,price,url,description))
+
+def log_admin(admin_id, action, details=""):
+    with db() as c: c.execute("INSERT INTO admin_logs(admin_id,action,details) VALUES(?,?,?)", (admin_id,action,details))
+
+# ==================== KEYBOARDS ====================
+
+def main_menu():
+    rows = [
+        [KeyboardButton(text="🎮 MOD DO‘KONI"), KeyboardButton(text="🔥 TOP MODLAR")],
+        [KeyboardButton(text="🔎 QIDIRUV"), KeyboardButton(text="👤 MENING PROFILIM")],
+        [KeyboardButton(text="💳 BALANSIM"), KeyboardButton(text="📦 BUYURTMALARIM")],
+        [KeyboardButton(text="🎁 BONUSLAR"), KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH")],
+        [KeyboardButton(text="📢 TELEGRAM KANAL"), KeyboardButton(text="💬 YORDAM")],
+        [KeyboardButton(text="🛠 ADMIN PANEL")],
+    ]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+def categories_kb(categories):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🎮 {c}", callback_data=f"cat:{c}")] for c in categories
+    ] + [[InlineKeyboardButton(text="🆕 Barcha o‘yinlar", callback_data="cat:all")]])
+
+def games_kb(games, page=0):
+    rows = [[InlineKeyboardButton(text=f"{g['name']} — {g['price']:,} so‘m", callback_data=f"game:{g['id']}")] for g in games]
+    rows.append([InlineKeyboardButton(text="⬅️ Oldingi", callback_data=f"page:{max(0,page-1)}"),
+                 InlineKeyboardButton(text="Keyingi ➡️", callback_data=f"page:{page+1}")])
+    rows.append([InlineKeyboardButton(text="📂 Kategoriyalar", callback_data="shop:categories")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def game_detail_kb(game_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛒 Buyurtma berish", callback_data=f"buy:{game_id}")],
+        [InlineKeyboardButton(text="⬅️ Do‘konga qaytish", callback_data="shop:categories")]
+    ])
+
+def payment_kb(order_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 Uzcard / Humo", callback_data=f"method:card:{order_id}")],
+        [InlineKeyboardButton(text="🟦 Click (manual)", callback_data=f"method:click:{order_id}")],
+        [InlineKeyboardButton(text="🟩 Payme (manual)", callback_data=f"method:payme:{order_id}")],
+        [InlineKeyboardButton(text="💰 Balansdan to‘lash", callback_data=f"balancebuy:{order_id}")],
+        [InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"cancel:{order_id}")]
+    ])
+
+def admin_order_kb(order_id):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin:ok:{order_id}"),
+        InlineKeyboardButton(text="❌ Rad etish", callback_data=f"admin:no:{order_id}")
+    ]])
+
+# ==================== HANDLERS ====================
+
+# ==================== START HANDLERS ====================
+
+router_start = Router()
+
+@router_start.message(CommandStart())
+async def start(message: Message, state: FSMContext):
+    await state.clear()
+    ref = None
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) > 1 and parts[1].startswith("ref_"):
+        try: ref = int(parts[1][4:])
+        except ValueError: pass
+    register_user(message.from_user, ref)
+    await message.answer(
+        "🚕 <b>Taksi Toshkent MOD STORE</b>\\n\\nAssalomu alaykum! Premium MOD katalogidan o‘yin tanlang, buyurtma bering va holatini kuzating.",
+        reply_markup=main_menu()
+    )
 
 
-init_db()
+# ==================== SHOP HANDLERS ====================
 
+router_shop = Router()
+class SearchFlow(StatesGroup):
+    query = State()
+
+@router_shop.message(F.text.in_({"🎮 MOD DO‘KONI","🔥 TOP MODLAR"}))
+async def shop(message: Message):
+    top = message.text.startswith("🔥")
+    games = get_games(order="sales DESC" if top else "created_at DESC", limit=8)
+    await message.answer("🔥 <b>TOP MODLAR</b>" if top else "🎮 <b>MOD DO‘KONI</b>\\nKategoriyani tanlang:", reply_markup=games_kb(games) if top else categories_kb(CATEGORIES))
+
+@router_shop.callback_query(F.data == "shop:categories")
+async def categories(call: CallbackQuery):
+    await call.message.edit_text("📂 <b>Kategoriyalar</b>", reply_markup=categories_kb(CATEGORIES))
+    await call.answer()
+
+@router_shop.callback_query(F.data.startswith("cat:"))
+async def category(call: CallbackQuery):
+    cat = call.data[4:]
+    games = get_games(category=None if cat == "all" else cat, limit=8)
+    await call.message.edit_text("🎮 <b>O‘yinlar ro‘yxati</b>", reply_markup=games_kb(games))
+    await call.answer()
+
+@router_shop.callback_query(F.data.startswith("page:"))
+async def page(call: CallbackQuery):
+    try: p = max(0, min(1000, int(call.data.split(":")[1])))
+    except ValueError: p = 0
+    games = get_games(limit=8, offset=p*8)
+    await call.message.edit_text("🎮 <b>O‘yinlar</b>", reply_markup=games_kb(games,p))
+    await call.answer()
+
+@router_shop.callback_query(F.data.startswith("game:"))
+async def game_detail(call: CallbackQuery):
+    try: game_id = int(call.data.split(":")[1])
+    except ValueError:
+        await call.answer("Noto‘g‘ri o‘yin", show_alert=True); return
+    g = get_game(game_id)
+    if not g:
+        await call.answer("O‘yin topilmadi", show_alert=True); return
+    text = (f"🎮 <b>{html.escape(g['name'])}</b>\\n\\n"
+            f"📂 Kategoriya: {html.escape(g['category'])}\\n"
+            f"📝 {html.escape(g['description'] or 'Tavsif mavjud emas')}\\n"
+            f"✨ MOD: {html.escape(g['mod_features'] or 'Ma’lumot mavjud emas')}\\n"
+            f"🔖 Versiya: {html.escape(g['version'] or 'Ko‘rsatilmagan')}\\n"
+            f"📦 Hajmi: {html.escape(g['file_size'] or 'Ko‘rsatilmagan')}\\n"
+            f"💰 Narx: <b>{g['price']:,} so‘m</b>")
+    if g["image_file_id"]:
+        await call.message.answer_photo(g["image_file_id"], caption=text, reply_markup=game_detail_kb(game_id))
+    else:
+        await call.message.answer(text, reply_markup=game_detail_kb(game_id))
+    await call.answer()
+
+@router_shop.callback_query(F.data.startswith("buy:"))
+async def buy(call: CallbackQuery, state: FSMContext):
+    try: gid = int(call.data.split(":")[1])
+    except ValueError:
+        await call.answer("Xato", show_alert=True); return
+    g = get_game(gid)
+    if not g:
+        await call.answer("O‘yin mavjud emas", show_alert=True); return
+    oid, code, amount = create_order(call.from_user.id, gid)
+    await state.update_data(order_id=oid)
+    await call.message.answer(f"🧾 Buyurtma: <code>{code}</code>\\n💰 Summa: <b>{amount:,} so‘m</b>\\nTo‘lov usulini tanlang:", reply_markup=payment_kb(oid))
+    await call.answer("Buyurtma yaratildi")
+
+
+@router_shop.message(F.text == "🔎 QIDIRUV")
+async def search_prompt(message: Message, state: FSMContext):
+    await state.set_state(SearchFlow.query)
+    await message.answer("🔎 Qidirilayotgan o‘yin nomini yozing:")
+
+@router_shop.message(SearchFlow.query)
+async def search_results(message: Message, state: FSMContext):
+    query = (message.text or "").strip()
+    await state.clear()
+    if not query:
+        await message.answer("Qidiruv matni bo‘sh bo‘lmasin."); return
+    games = get_games(search=query, limit=8)
+    if not games:
+        await message.answer("😕 Bu nom bo‘yicha o‘yin topilmadi.")
+        return
+    await message.answer("🔎 <b>Qidiruv natijalari</b>", reply_markup=games_kb(games))
+
+
+# ==================== PAYMENTS HANDLERS ====================
+
+router_payments = Router()
+class PaymentFlow(StatesGroup):
+    receipt = State()
+
+@router_payments.callback_query(F.data.startswith("method:"))
+async def choose_method(call: CallbackQuery, state: FSMContext):
+    _, method, oid_s = call.data.split(":")
+    try: oid = int(oid_s)
+    except ValueError:
+        await call.answer("Buyurtma xato", show_alert=True); return
+    order = get_order(oid)
+    if not order or order["user_id"] != call.from_user.id or order["status"] not in ("pending","review"):
+        await call.answer("Buyurtma topilmadi", show_alert=True); return
+    card = get_setting("card_number", config.card_number)
+    holder = get_setting("card_holder", config.card_holder)
+    await state.update_data(order_id=oid, method=method)
+    await state.set_state(PaymentFlow.receipt)
+    await call.message.answer(
+        f"💳 <b>To‘lov rekvizitlari</b>\\n\\n"
+        f"🔢 Karta: <code>{html.escape(card)}</code>\\n👤 Egasi: <b>{html.escape(holder)}</b>\\n"
+        f"💰 Summa: <b>{order['amount']:,} so‘m</b>\\n\\n"
+        "To‘lovdan so‘ng chek rasmini yuboring. Click/Payme tugmalari hozircha manual chek tekshiruvi bilan ishlaydi."
+    )
+    await call.answer()
+
+@router_payments.message(PaymentFlow.receipt)
+async def receipt(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    oid = data.get("order_id")
+    order = get_order(oid) if oid else None
+    if not order or order["user_id"] != message.from_user.id:
+        await state.clear(); await message.answer("Buyurtma topilmadi.", reply_markup=main_menu()); return
+    file_id, digest = await sha256_receipt(bot, message)
+    if not file_id:
+        await message.answer("Iltimos, chekni rasm yoki image fayl sifatida yuboring."); return
+    try:
+        create_payment(oid, message.from_user.id, order["amount"], data.get("method","card"), file_id, digest)
+    except ValueError as e:
+        await message.answer(f"🚫 {e}"); await state.clear(); return
+    await bot.send_message(config.admin_id,
+        f"💳 <b>Yangi to‘lov cheki</b>\\nFoydalanuvchi: <code>{message.from_user.id}</code>\\n"
+        f"Buyurtma: <code>{order['order_code']}</code>\\nO‘yin: <b>{html.escape(order['game_name'])}</b>\\n"
+        f"Summa: <b>{order['amount']:,} so‘m</b>\\nSHA-256: <code>{digest or 'mavjud emas'}</code>",
+        reply_markup=admin_order_kb(oid))
+    await bot.send_photo(config.admin_id, file_id, caption=f"Chek | {order['order_code']}")
+    await state.clear()
+    await message.answer("✅ Chekingiz adminga yuborildi. Tekshiruv natijasi shu bot orqali xabar qilinadi.", reply_markup=main_menu())
+
+
+# ==================== ORDERS HANDLERS ====================
+
+router_orders = Router()
+STATUS = {"pending":"🟡 Kutilmoqda","review":"🔵 Tekshirilmoqda","paid":"🟢 To‘landi","done":"✅ Bajarildi","rejected":"🔴 Rad etildi","cancelled":"⚫ Bekor qilindi"}
+
+@router_orders.message(F.text == "📦 BUYURTMALARIM")
+async def orders(message: Message):
+    rows = user_orders(message.from_user.id)
+    if not rows:
+        await message.answer("Hozircha buyurtmalaringiz yo‘q.", reply_markup=main_menu()); return
+    text = "📦 <b>Buyurtmalarim</b>\\n\\n" + "\\n".join(
+        f"• <code>{r['order_code']}</code> — {r['game_name']} — {r['amount']:,} so‘m\\n  {STATUS.get(r['status'],r['status'])}" for r in rows)
+    await message.answer(text, reply_markup=main_menu())
+
+@router_orders.callback_query(F.data.startswith("admin:"))
+async def admin_decision(call: CallbackQuery, bot):
+    if call.from_user.id != config.admin_id:
+        await call.answer("Ruxsat yo‘q", show_alert=True); return
+    _, action, oid_s = call.data.split(":")
+    try: oid = int(oid_s)
+    except ValueError:
+        await call.answer("ID noto‘g‘ri", show_alert=True); return
+    row = approve(oid, call.from_user.id) if action == "ok" else reject(oid, call.from_user.id)
+    if not row:
+        await call.answer("Buyurtma allaqachon ko‘rib chiqilgan", show_alert=True); return
+    if action == "ok":
+        await bot.send_message(row["user_id"], f"✅ To‘lov tasdiqlandi!\\n🎮 {row['game_name']}\\n🔗 MOD: {row['mod_url']}")
+        mark_order_done(oid)
+    else:
+        await bot.send_message(row["user_id"], f"❌ To‘lov rad etildi. Savol uchun: {config.support_handle}")
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.answer("Bajarildi")
+
+
+@router_orders.callback_query(F.data.startswith("cancel:"))
+async def cancel_order(call: CallbackQuery):
+    from database import db
+    try:
+        oid = int(call.data.split(":")[1])
+    except ValueError:
+        await call.answer("Buyurtma ID xato", show_alert=True); return
+    with db() as conn:
+        row = conn.execute("SELECT user_id,status FROM orders WHERE id=?", (oid,)).fetchone()
+        if not row or row["user_id"] != call.from_user.id:
+            await call.answer("Buyurtma topilmadi", show_alert=True); return
+        if row["status"] not in ("pending",):
+            await call.answer("Bu buyurtmani bekor qilib bo‘lmaydi", show_alert=True); return
+        conn.execute("UPDATE orders SET status='cancelled',updated_at=CURRENT_TIMESTAMP WHERE id=?", (oid,))
+    await call.message.answer("⚫ Buyurtma bekor qilindi.")
+    await call.answer("Bekor qilindi")
+
+
+# ==================== PROFILE HANDLERS ====================
+
+router_profile = Router()
+
+@router_profile.message(F.text == "👤 MENING PROFILIM")
+async def profile_page(message: Message):
+    u = profile(message.from_user.id)
+    if not u:
+        await message.answer("Profil topilmadi."); return
+    orders = user_orders(message.from_user.id,1000)
+    await message.answer(
+        f"👤 <b>Profilim</b>\\n\\nIsm: {u['full_name']}\\nUsername: @{u['username'] or 'yo‘q'}\\n"
+        f"Telegram ID: <code>{u['user_id']}</code>\\nRo‘yxatdan o‘tgan: {u['joined_at']}\\n"
+        f"Balans: <b>{u['balance']:,} so‘m</b>\\nXaridlar: {sum(1 for x in orders if x['status']=='done')} ta\\n"
+        f"Takliflar: {referral_total(message.from_user.id)} ta",
+        reply_markup=main_menu())
+
+
+@router_profile.message(F.text == "💳 BALANSIM")
+async def balance_page(message: Message):
+    u = profile(message.from_user.id)
+    amount = u["balance"] if u else 0
+    await message.answer(
+        f"💳 <b>Balansim</b>\\n\\nJoriy balans: <b>{amount:,} so‘m</b>\\n\\n"
+        "Balansni to‘ldirish uchun to‘lov chekini va Telegram ID raqamingizni admin bilan bog‘lanib yuboring. "
+        "Admin tekshiruvisiz balans o‘zgarmaydi.",
+        reply_markup=main_menu()
+    )
+
+
+# ==================== REFERRAL HANDLERS ====================
+
+router_referral = Router()
+
+@router_referral.message(F.text.in_({"🤝 DO‘ST TAKLIF QILISH","🎁 BONUSLAR"}))
+async def referral(message: Message, bot: Bot):
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
+    count = referral_total(message.from_user.id)
+    await message.answer(
+        f"🤝 <b>Do‘st taklif qilish</b>\\n\\nShaxsiy havolangiz:\\n<code>{link}</code>\\n"
+        f"👥 Takliflaringiz: <b>{count}</b>\\n\\nBonuslar admin tomonidan e’lon qilinadi.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📨 Do‘stga yuborish", url=f"https://t.me/share/url?url={link}")
+        ]]))
+
+
+# ==================== SUPPORT HANDLERS ====================
+
+router_support = Router()
+
+@router_support.message(F.text == "💬 YORDAM")
+async def help_page(message: Message):
+    await message.answer(f"💬 Savol yoki muammo bo‘lsa admin bilan bog‘laning: {config.support_handle}", reply_markup=main_menu())
+
+@router_support.message(F.text == "📢 TELEGRAM KANAL")
+async def channel(message: Message):
+    await message.answer("📢 Rasmiy kanalimiz:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Kanalga o‘tish", url=config.channel_url)
+    ]]))
+
+
+# ==================== ADMIN HANDLERS ====================
+
+router_admin = Router()
+class AdminFlow(StatesGroup):
+    price = State()
+    add_game = State()
+
+def is_admin(uid): return uid == config.admin_id
+
+@router_admin.message(Command("admin"))
+@router_admin.message(F.text == "🛠 ADMIN PANEL")
+async def panel(message: Message):
+    if not is_admin(message.from_user.id): return
+    s = admin_stats()
+    await message.answer(
+        f"🛠 <b>ADMIN PANEL</b>\\n\\n👥 Foydalanuvchilar: {s['users']} (bugun {s['today_users']})\\n"
+        f"📦 Buyurtmalar: {s['orders']} (bugun {s['today_orders']})\\n"
+        f"💰 Tushum: {s['revenue']:,} so‘m\\n🟡 Kutilayotgan: {s['pending']}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🎮 O‘yinlar",callback_data="adm:games")],
+            [InlineKeyboardButton(text="➕ O‘yin qo‘shish",callback_data="adm:add")],
+            [InlineKeyboardButton(text="📊 Yangilash",callback_data="adm:stats")]
+        ]))
+
+@router_admin.callback_query(F.data.startswith("adm:"))
+async def admin_actions(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q",show_alert=True); return
+    action=call.data.split(":")[1]
+    if action in ("games","stats"):
+        if action=="stats":
+            s=admin_stats(); await call.message.answer(f"👥 {s['users']} | 📦 {s['orders']} | 💰 {s['revenue']:,} so‘m")
+        else:
+            rows=admin_games()
+            if not rows: await call.message.answer("O‘yin yo‘q.")
+            for g in rows:
+                await call.message.answer(f"🎮 <b>{html.escape(g['name'])}</b> | {g['price']:,} so‘m | ID <code>{g['id']}</code>",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="💰 Narxni o‘zgartirish",callback_data=f"admprice:{g['id']}")
+                    ]]))
+    elif action=="add":
+        await state.set_state(AdminFlow.add_game)
+        await call.message.answer("Yangi o‘yinni quyidagi formatda yuboring:\\nNomi | Kategoriya | Narx | MOD_URL | Tavsif")
+    await call.answer()
+
+@router_admin.callback_query(F.data.startswith("admprice:"))
+async def price_start(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): await call.answer("Ruxsat yo‘q",show_alert=True); return
+    try: gid=int(call.data.split(":")[1])
+    except ValueError: await call.answer("Xato"); return
+    await state.update_data(game_id=gid); await state.set_state(AdminFlow.price)
+    await call.message.answer("Yangi narxni so‘mda yuboring."); await call.answer()
+
+@router_admin.message(AdminFlow.price)
+async def price_save(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id): return
+    try: price=int(message.text)
+    except (ValueError,TypeError): await message.answer("Faqat butun son yuboring."); return
+    if price<=0: await message.answer("Narx musbat bo‘lsin."); return
+    gid=(await state.get_data())["game_id"]; set_game_price(gid,price); log_admin(message.from_user.id,"game_price",f"{gid}:{price}")
+    await state.clear(); await message.answer("✅ Narx yangilandi.")
+
+@router_admin.message(AdminFlow.add_game)
+async def add_game_save(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id): return
+    parts=(message.text or "").split("|",4)
+    if len(parts)!=5:
+        await message.answer("Format: Nomi | Kategoriya | Narx | MOD_URL | Tavsif"); return
+    name,cat,price,url,desc=[x.strip() for x in parts]
+    try: add_game(name,cat,int(price),url,desc)
+    except Exception as e: await message.answer(f"Qo‘shilmadi: {html.escape(str(e))}"); return
+    log_admin(message.from_user.id,"game_add",name)
+    await state.clear(); await message.answer("✅ O‘yin qo‘shildi.")
+
+
+# ==================== QO'SHIMCHA ESKI BOT FUNKSIYALARI ====================
+REPLY_TARGET_USERS: dict[int, int] = {}
+MAX_REPLY_MAP_SIZE = 5000
 
 def remember_reply_target(admin_message_id: int, target_user_id: int) -> None:
     REPLY_TARGET_USERS[admin_message_id] = target_user_id
     while len(REPLY_TARGET_USERS) > MAX_REPLY_MAP_SIZE:
-        oldest_key = next(iter(REPLY_TARGET_USERS))
-        REPLY_TARGET_USERS.pop(oldest_key, None)
+        REPLY_TARGET_USERS.pop(next(iter(REPLY_TARGET_USERS)), None)
 
-
-class UserFlow(StatesGroup):
-    waiting_payment = State()
-    waiting_question = State()
-
-
-def main_menu() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text=MENU_BUTTONS[0])],
-            [KeyboardButton(text=MENU_BUTTONS[1]), KeyboardButton(text=MENU_BUTTONS[2])],
-            [KeyboardButton(text=MENU_BUTTONS[3]), KeyboardButton(text=MENU_BUTTONS[4])],
-        ],
-        resize_keyboard=True,
-    )
-
-
-def games_menu() -> ReplyKeyboardMarkup:
-    rows = [[KeyboardButton(text=game_name)] for game_name in GAME_BUTTONS]
-    rows.append([KeyboardButton(text=CANCEL_BUTTON)])
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
-
-
-def cancel_menu() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=CANCEL_BUTTON)]],
-        resize_keyboard=True,
-    )
-
-
-def community_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=CHANNEL_URL)],
-            [InlineKeyboardButton(text="💬 Chatga kirish", url=CHAT_URL)],
-        ]
-    )
-
-
-def admin_receipt_keyboard(user_id: int, game_index: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Tasdiqlash (Mod berish)",
-                    callback_data=f"pay_ok:{user_id}:{game_index}",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Rad etish (Soxta)",
-                    callback_data=f"pay_no:{user_id}:{game_index}",
-                ),
-            ]
-        ]
-    )
-
-
-async def send_sticker_safe(message: Message, sticker_id: str) -> None:
-    if sticker_id:
-        await message.answer_sticker(sticker=sticker_id)
-
-
-def user_info_text(message: Message) -> str:
-    user = message.from_user
-    if not user:
-        return "👤 <b>Noma'lum foydalanuvchi</b>"
-    full_name = html.escape(user.full_name or "Foydalanuvchi")
-    username = f"@{html.escape(user.username)}" if user.username else "yo‘q"
-    return f"👤 <b>{full_name}</b> ({username})\n🆔 ID: <code>{user.id}</code>"
-
-
-def describe_user_input(message: Message) -> str:
-    if message.text:
-        return html.escape(message.text)
-    if message.caption:
-        return f"[{message.content_type}] {html.escape(message.caption)}"
-    return f"[{message.content_type}]"
-
-
-async def notify_admin_with_reply_map(
-    bot: Bot,
-    source_message: Message,
-    notice_html: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
-) -> None:
-    """Adminga xabar yuboradi va Reply ishlashi uchun message_id -> user_id ni bog'laydi."""
-    if not source_message.from_user or source_message.from_user.id == ADMIN_ID:
-        return
-
-    sent = await bot.send_message(
-        chat_id=ADMIN_ID, text=notice_html, reply_markup=reply_markup
-    )
-    remember_reply_target(sent.message_id, source_message.from_user.id)
-
-    if not source_message.text:
-        forwarded = await source_message.forward(chat_id=ADMIN_ID)
-        remember_reply_target(forwarded.message_id, source_message.from_user.id)
-
-
-async def send_admin_reply_payload(
-    bot: Bot, target_user_id: int, reply_msg: Message
-) -> bool:
-    """Adminning Reply xabarini foydalanuvchiga matn, rasm yoki fayl ko'rinishida yuboradi."""
+async def send_admin_reply_payload(bot: Bot, target_user_id: int, reply_msg: Message) -> bool:
     header = "📩 <b>Admin javobi:</b>"
     if reply_msg.text:
-        safe_text = html.escape(reply_msg.text)
-        await bot.send_message(chat_id=target_user_id, text=f"{header}\n\n{safe_text}")
+        await bot.send_message(target_user_id, f"{header}\n\n{html.escape(reply_msg.text)}")
         return True
     if reply_msg.photo:
-        caption = (
-            f"{header}\n\n{html.escape(reply_msg.caption)}"
-            if reply_msg.caption
-            else header
-        )
-        await bot.send_photo(
-            chat_id=target_user_id,
-            photo=reply_msg.photo[-1].file_id,
-            caption=caption,
-        )
+        caption = f"{header}\n\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
+        await bot.send_photo(target_user_id, reply_msg.photo[-1].file_id, caption=caption)
         return True
     if reply_msg.document:
-        caption = (
-            f"{header}\n\n{html.escape(reply_msg.caption)}"
-            if reply_msg.caption
-            else header
-        )
-        await bot.send_document(
-            chat_id=target_user_id,
-            document=reply_msg.document.file_id,
-            caption=caption,
-        )
+        caption = f"{header}\n\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
+        await bot.send_document(target_user_id, reply_msg.document.file_id, caption=caption)
         return True
     return False
 
-
 class AdminActivityMiddleware(BaseMiddleware):
-    """Foydalanuvchi faolligi va bot javobini qisqa jurnal ko'rinishida adminga yuboradi."""
-
-    async def __call__(
-        self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
-        event: TelegramObject,
-        data: Dict[str, Any],
-    ) -> Any:
+    async def __call__(self, handler, event: TelegramObject, data: Dict[str, Any]):
         if not isinstance(event, Message):
             return await handler(event, data)
-
         bot: Bot | None = data.get("bot")
-        is_monitored_user = bool(
-            ADMIN_ID and bot and event.from_user and event.from_user.id != ADMIN_ID
-        )
-        if not is_monitored_user or bot is None:
+        if not bot or not event.from_user or event.from_user.id == config.admin_id:
             return await handler(event, data)
-
-        bot_replies: list[str] = []
-        original_send_message = bot.send_message
-
-        async def tracked_send_message(*args: Any, **kwargs: Any) -> Message:
-            sent = await original_send_message(*args, **kwargs)
+        original_send = bot.send_message
+        replies = []
+        async def tracked_send(*args, **kwargs):
+            sent = await original_send(*args, **kwargs)
             if sent.chat.id == event.chat.id:
-                text_val = sent.text or sent.caption or f"[{sent.content_type}]"
-                bot_replies.append(text_val)
+                replies.append(sent.text or sent.caption or f"[{sent.content_type}]")
             return sent
-
-        bot.send_message = tracked_send_message  # type: ignore[method-assign]
+        bot.send_message = tracked_send
         try:
             return await handler(event, data)
         finally:
-            bot.send_message = original_send_message  # type: ignore[method-assign]
-
-            user_said = describe_user_input(event)
-            if bot_replies:
-                formatted_replies = "\n---\n".join(html.escape(r) for r in bot_replies)
-                bot_said_block = f"🤖 <b>Bot javobi:</b>\n{formatted_replies}"
-            else:
-                bot_said_block = "🤖 <b>Bot javobi:</b> <i>(qo‘shimcha matn yo‘q)</i>"
-
+            bot.send_message = original_send
+            user = event.from_user
+            user_text = html.escape(event.text or event.caption or f"[{event.content_type}]")
+            answer_text = "\n---\n".join(html.escape(x) for x in replies) if replies else "(qo‘shimcha matn yo‘q)"
             log_text = (
                 "👁 <b>Faollik jurnali</b>\n"
-                f"{user_info_text(event)}\n\n"
-                f"💬 <b>Foydalanuvchi:</b>\n{user_said}\n\n"
-                f"{bot_said_block}\n\n"
+                f"👤 {html.escape(user.full_name)} (@{html.escape(user.username or 'yo‘q')})\n"
+                f"🆔 <code>{user.id}</code>\n\n"
+                f"💬 <b>Foydalanuvchi:</b>\n{user_text}\n\n"
+                f"🤖 <b>Bot javobi:</b>\n{answer_text}\n\n"
                 "<i>Javob yozish uchun ushbu xabarga Reply qiling.</i>"
             )
-            if len(log_text) > 4000:
-                log_text = log_text[:3990] + "\n..."
+            try:
+                sent = await original_send(chat_id=config.admin_id, text=log_text[:4000])
+                remember_reply_target(sent.message_id, user.id)
+                if not event.text:
+                    forwarded = await event.forward(config.admin_id)
+                    remember_reply_target(forwarded.message_id, user.id)
+            except Exception:
+                logging.exception("Admin activity log yuborilmadi")
 
-            sent_log = await original_send_message(chat_id=ADMIN_ID, text=log_text)
-            if event.from_user:
-                remember_reply_target(sent_log.message_id, event.from_user.id)
+@router_admin.message(F.from_user.id == config.admin_id, F.reply_to_message)
+async def admin_reply_to_user(message: Message, bot: Bot):
+    target = REPLY_TARGET_USERS.get(message.reply_to_message.message_id)
+    if not target:
+        await message.answer("⚠️ Bu xabarning foydalanuvchisi topilmadi. Bot qayta ishga tushgan bo‘lishi mumkin.")
+        return
+    try:
+        if await send_admin_reply_payload(bot, target, message):
+            await message.answer("✅ Javob foydalanuvchiga yuborildi.")
+        else:
+            await message.answer("Matn, rasm yoki fayl yuboring.")
+    except Exception as exc:
+        await message.answer(f"❌ Xatolik: {html.escape(str(exc))}")
 
-            if not event.text:
-                forwarded = await event.forward(chat_id=ADMIN_ID)
-                if event.from_user:
-                    remember_reply_target(forwarded.message_id, event.from_user.id)
+@router_admin.message(F.from_user.id == config.admin_id, Command("mod"))
+async def admin_get_mod_link(message: Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        names = "\n".join(f"• <code>{html.escape(n)}</code>" for n in LEGACY_GAMES)
+        await message.answer("🔗 <b>Mod havolasi</b>\n/mod O‘yin nomi\n\n" + names)
+        return
+    q = parts[1].lower()
+    match = next(((n, u[0]) for n, u in LEGACY_GAMES.items() if q in n.lower()), None)
+    if not match:
+        await message.answer("O‘yin topilmadi.")
+        return
+    await message.answer(f"🎮 <b>{html.escape(match[0])}</b>\n🔗 {html.escape(match[1])}")
+
+@router_orders.callback_query(F.data.startswith("balancebuy:"))
+async def balance_buy(call: CallbackQuery, bot: Bot):
+    try:
+        gid = int(call.data.split(":")[1])
+        game = get_game(gid)
+        if not game:
+            await call.answer("O‘yin topilmadi", show_alert=True); return
+        bought, code = buy_with_balance(call.from_user.id, gid)
+        await bot.send_message(call.from_user.id,
+            f"✅ Balansdan xarid qilindi!\n🎮 {html.escape(bought['name'])}\n"
+            f"🧾 Buyurtma: <code>{code}</code>\n🔗 MOD: {html.escape(bought['mod_url'])}")
+        await call.answer("Xarid muvaffaqiyatli!")
+    except ValueError as exc:
+        await call.answer(str(exc), show_alert=True)
+    except Exception:
+        logging.exception("Balans xaridi xatosi")
+        await call.answer("Xatolik yuz berdi", show_alert=True)
+
+@router_orders.message(F.text == "❌ Bekor qilish")
+async def cancel_pending_text(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("↩️ Amal bekor qilindi.", reply_markup=main_menu())
 
 
+
+# ==================== ISHGA TUSHIRISH ====================
 dp = Dispatcher()
 dp.message.outer_middleware(AdminActivityMiddleware())
+for r in (router_start, router_shop, router_payments, router_orders,
+          router_profile, router_referral, router_support, router_admin):
+    dp.include_router(r)
 
+async def health_handler(request: web.Request):
+    return web.json_response({"status": "ok", "service": "mod-game-store"})
 
-# --- FAQAT ADMIN (ADMIN_ID) BUYRUQLARI, TUGMALARI VA REPLY JAVOBLARI ---
-@dp.message(F.from_user.id == ADMIN_ID, Command("mod"))
-async def admin_get_mod_link(message: Message) -> None:
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        available = "\n".join(f"• <code>{name}</code>" for name in GAME_MODS)
-        await message.answer(
-            "🔗 <b>Mod havolasini olish:</b>\n"
-            "Foydalanish: <code>/mod O'yin nomi</code>\n\n"
-            f"Mavjud o‘yinlar:\n{available}"
-        )
-        return
-
-    query = parts[1].strip().lower()
-    matched = next(
-        ((name, url) for name, url in GAME_MODS.items() if query in name.lower()),
-        None,
-    )
-    if not matched:
-        await message.answer(
-            "⚠️ Bunday nomli o‘yin topilmadi. <code>/mod</code> deb yozib ro‘yxatni ko‘ring."
-        )
-        return
-
-    game_name, mod_url = matched
-    await message.answer(
-        f"🎮 <b>{html.escape(game_name)}</b>\n"
-        f"🔗 Havola: {html.escape(mod_url)}"
-    )
-
-
-@dp.callback_query(F.from_user.id == ADMIN_ID, F.data.startswith(("pay_ok:", "pay_no:")))
-async def admin_handle_receipt_decision(call: CallbackQuery, bot: Bot) -> None:
-    parts = (call.data or "").split(":")
-    if len(parts) != 3:
-        await call.answer("Xato ma'lumot", show_alert=True)
-        return
-
-    action, user_id_str, game_idx_str = parts
-    try:
-        target_user_id = int(user_id_str)
-        game_idx = int(game_idx_str)
-        game_name = GAME_BUTTONS[game_idx]
-        mod_url = GAME_MODS[game_name]
-    except (ValueError, IndexError):
-        await call.answer("O‘yin yoki foydalanuvchi topilmadi", show_alert=True)
-        return
-
-    try:
-        if action == "pay_ok":
-            await bot.send_message(
-                chat_id=target_user_id,
-                text=(
-                    f"✅ <b>To‘lovingiz tasdiqlandi!</b>\n\n"
-                    f"🎮 O‘yin: <b>{html.escape(game_name)}</b>\n"
-                    f"🔗 Mod havolasi:\n{html.escape(mod_url)}\n\n"
-                    "Yaxshi o‘yin tilaymiz! 🚕"
-                ),
-            )
-            status_text = "✅ <b>HOLAT: TASDIQLANDI (Mod yuborildi)</b>"
-            await call.answer("Tasdiqlandi va mod yuborildi!")
-        else:
-            await bot.send_message(
-                chat_id=target_user_id,
-                text=(
-                    "❌ <b>To‘lov chekingiz rad etildi!</b>\n\n"
-                    "Yuborilgan chek soxta, noto‘g‘ri yoki avval ishlatilgan bo‘lishi mumkin.\n"
-                    f"Savol bo‘lsa adminga murojaat qiling: {ADMIN_HANDLE}"
-                ),
-            )
-            status_text = "❌ <b>HOLAT: RAD ETILDI (Soxta/Noto‘g‘ri)</b>"
-            await call.answer("Rad etildi!")
-
-        if call.message and isinstance(call.message, Message):
-            old_text = call.message.html_text or ""
-            await call.message.edit_text(
-                text=f"{old_text}\n\n{status_text}",
-                reply_markup=None,
-            )
-    except Exception as exc:
-        await call.answer(f"Xatolik: {exc}", show_alert=True)
-
-
-@dp.message(F.from_user.id == ADMIN_ID, F.reply_to_message)
-async def admin_reply_to_user(message: Message, bot: Bot) -> None:
-    if not message.reply_to_message:
-        return
-
-    target_user_id = REPLY_TARGET_USERS.get(message.reply_to_message.message_id)
-    if not target_user_id:
-        await message.answer(
-            "⚠️ <b>Javob yuborib bo‘lmadi:</b> ushbu xabar egasi topilmadi "
-            "(bot qayta ishga tushgan bo‘lishi mumkin)."
-        )
-        return
-
-    try:
-        sent_ok = await send_admin_reply_payload(bot, target_user_id, message)
-        if not sent_ok:
-            await message.answer(
-                "⚠️ Javobni matn, rasm yoki fayl ko‘rinishida yuboring."
-            )
-            return
-        await message.answer("✅ <b>Javobingiz foydalanuvchiga yuborildi.</b>")
-    except Exception as exc:
-        await message.answer(
-            f"❌ <b>Yuborishda xatolik:</b> <code>{html.escape(str(exc))}</code>"
-        )
-
-
-# --- FOYDALANUVCHI OQIMI ---
-@dp.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    if message.from_user:
-        parts = (message.text or "").split(maxsplit=1)
-        referrer_id = None
-        if len(parts) > 1 and parts[1].startswith("ref_"):
-            try:
-                referrer_id = int(parts[1][4:])
-            except ValueError:
-                referrer_id = None
-        register_referral(message.from_user, referrer_id)
-    await send_sticker_safe(message, START_STICKER_ID)
-    if message.from_user and message.from_user.id == ADMIN_ID:
-        await message.answer(
-            f"{WELCOME_TEXT}\n\n"
-            "🛠 <b>Admin rejimi faol:</b> foydalanuvchi xabariga <b>Reply</b> qilib javob "
-            "bering yoki <code>/mod</code> buyrug‘idan foydalaning.",
-            reply_markup=main_menu(),
-        )
-        return
-    await message.answer(WELCOME_TEXT, reply_markup=main_menu())
-
-
-@dp.message(F.text == CANCEL_BUTTON)
-async def cancel_action(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await message.answer(CANCELLED_TEXT, reply_markup=main_menu())
-
-
-@dp.message(F.text == MENU_BUTTONS[0])
-async def show_games(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await message.answer(GAMES_MENU_TEXT, reply_markup=games_menu())
-
-
-@dp.message(F.text.in_(GAME_BUTTONS))
-async def select_game(message: Message, state: FSMContext) -> None:
-    game_name = message.text or ""
-    await state.update_data(selected_game=game_name)
-    await state.set_state(UserFlow.waiting_payment)
-    await message.answer(
-        GAME_SELECTED_TEXT.format(game_name=html.escape(game_name)),
-        reply_markup=cancel_menu(),
-    )
-
-
-@dp.message(UserFlow.waiting_payment, ~F.text.in_(ALL_NAV_BUTTONS))
-async def buy_mod_finish(message: Message, state: FSMContext, bot: Bot) -> None:
-    data = await state.get_data()
-    raw_game = str(data.get("selected_game") or GAME_BUTTONS[0])
-    selected_game = html.escape(raw_game)
-    game_index = GAME_BUTTONS.index(raw_game) if raw_game in GAME_BUTTONS else 0
-    await state.clear()
-
-    # --- CHEKNI BEPUL TEKSHIRISH (SHA-256 XESH) ---
-    check_status = "🟡 <b>Chek holati:</b> Rasm yuborilmagan (faqat matn/izoh) — qo‘lda tekshiring!"
-    user_id = message.from_user.id if message.from_user else 0
-
-    file_id_to_check = None
-    if message.photo:
-        file_id_to_check = message.photo[-1].file_id
-    elif message.document and (message.document.mime_type or "").startswith("image/"):
-        file_id_to_check = message.document.file_id
-
-    if file_id_to_check:
-        try:
-            tg_file = await bot.get_file(file_id_to_check)
-            if tg_file.file_path:
-                buf = io.BytesIO()
-                await bot.download_file(tg_file.file_path, destination=buf)
-                file_hash = hashlib.sha256(buf.getvalue()).hexdigest()
-                is_dup, dup_info = check_and_save_receipt_hash(
-                    file_hash, user_id, raw_game
-                )
-                if is_dup:
-                    check_status = (
-                        "🚨 <b>SHUBHALI / TAKRORIY CHEK!</b>\n"
-                        f"Ushbu rasm avval ham yuborilgan:\n{dup_info}"
-                    )
-                else:
-                    check_status = (
-                        "🟢 <b>Tekshiruv:</b> Yangi rasm (avval yuborilmagan). "
-                        "Baribir kartangizga pul tushganini tekshirib tasdiqlang."
-                    )
-        except Exception as exc:
-            check_status = f"⚠️ <b>Rasmni tekshirishda xato:</b> {html.escape(str(exc))}"
-
-    payment_notice = (
-        "💳 <b>Yangi to‘lov arizasi</b>\n"
-        f"{user_info_text(message)}\n"
-        f"🎮 Tanlangan o‘yin: <b>{selected_game}</b>\n"
-        f"📝 Ma'lumot: {describe_user_input(message)}\n\n"
-        f"{check_status}\n\n"
-        "<i>Javob berish uchun tugmalardan foydalaning yoki Reply qiling.</i>"
-    )
-    markup = admin_receipt_keyboard(user_id, game_index) if user_id else None
-    await notify_admin_with_reply_map(bot, message, payment_notice, reply_markup=markup)
-
-    await send_sticker_safe(message, ORDER_STICKER_ID)
-    await message.answer(random.choice(BUY_ACCEPTED_VARIANTS), reply_markup=main_menu())
-
-
-@dp.message(F.text == MENU_BUTTONS[1])
-async def show_card(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await message.answer(CARD_INFO_TEXT, reply_markup=main_menu())
-
-
-@dp.message(F.text == MENU_BUTTONS[2])
-async def ask_question(message: Message, state: FSMContext) -> None:
-    await state.set_state(UserFlow.waiting_question)
-    await message.answer(QUESTION_PROMPT_TEXT, reply_markup=cancel_menu())
-
-
-@dp.message(UserFlow.waiting_question, ~F.text.in_(ALL_NAV_BUTTONS))
-async def receive_question(message: Message, state: FSMContext, bot: Bot) -> None:
-    await state.clear()
-
-    question_notice = (
-        "❓ <b>Yangi savol</b>\n"
-        f"{user_info_text(message)}\n\n"
-        f"💬 <b>Matn:</b>\n{describe_user_input(message)}\n\n"
-        "<i>Javob berish uchun ushbu xabarga Reply qiling.</i>"
-    )
-    await notify_admin_with_reply_map(bot, message, question_notice)
-
-    await send_sticker_safe(message, QUESTION_STICKER_ID)
-    await message.answer(
-        random.choice(QUESTION_ACCEPTED_VARIANTS), reply_markup=main_menu()
-    )
-
-
-@dp.message(F.text == MENU_BUTTONS[4])
-async def show_referral(message: Message, state: FSMContext, bot: Bot) -> None:
-    await state.clear()
-    if not message.from_user:
-        return
-    me = await bot.get_me()
-    if not me.username:
-        await message.answer("⚠️ Bot username topilmadi. Admin bilan bog‘laning.")
-        return
-    link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
-    invited = referral_count(message.from_user.id)
-    safe_name = html.escape(message.from_user.full_name or "do‘stlar")
-    text = (
-        "🤝 <b>DO‘STLARINGIZNI TAKLIF QILING!</b>\n\n"
-        f"Salom, <b>{safe_name}</b>! Botimizni do‘stlaringizga yuboring.\n\n"
-        "1) Quyidagi maxsus havolani do‘stlaringizga yuboring.\n"
-        "2) Do‘stingiz havola orqali botga birinchi marta kirsa, taklifingiz hisoblanadi.\n"
-        "3) Har bir yangi taklif qilingan do‘st hisobingizga qo‘shiladi.\n\n"
-        f"👥 <b>Siz taklif qilgan do‘stlar: {invited} ta</b>\n\n"
-        "🔗 <b>Sizning taklif havolangiz:</b>\n"
-        f"<code>{html.escape(link)}</code>\n\n"
-        "🚕 Do‘stlaringizni taklif qiling va Taksi Toshkent hamjamiyatini kengaytiring!"
-    )
-    share_text = quote("Taksi Toshkent botiga qo‘shiling!")
-    share_url = f"https://t.me/share/url?url={quote(link, safe='')}&text={share_text}"
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📨 Do‘stga yuborish", url=share_url)],
-            [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=CHANNEL_URL)],
-        ]
-    )
-    await message.answer(text, reply_markup=keyboard)
-
-
-@dp.message(F.text == MENU_BUTTONS[3])
-async def show_respect(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await message.answer(RESPECT_TEXT, reply_markup=community_keyboard())
-
-
-# --- RENDER WEB SERVICE UCHUN HTTP PORT SERVERI ---
-async def health_handler(request: web.Request) -> web.Response:
-    return web.Response(text="Taksi Toshkent Mod Boti ishlamoqda")
-
-
-async def start_web_server() -> web.AppRunner:
+async def start_web_server():
     app = web.Application()
     app.router.add_get("/", health_handler)
     app.router.add_get("/health", health_handler)
-
     runner = web.AppRunner(app)
     await runner.setup()
-
-    port = int(os.getenv("PORT", "8080"))
-    site = web.TCPSite(runner, "0.0.0.0", port)
+    site = web.TCPSite(runner, "0.0.0.0", config.port)
     await site.start()
     return runner
 
-
-async def main() -> None:
-    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+async def main():
+    if not config.bot_token:
+        raise RuntimeError("BOT_TOKEN .env faylida ko‘rsatilmagan.")
+    init_db()
+    bot = Bot(config.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     runner = await start_web_server()
     try:
         await bot.delete_webhook(drop_pending_updates=True)
@@ -755,7 +824,6 @@ async def main() -> None:
     finally:
         await runner.cleanup()
         await bot.session.close()
-
 
 if __name__ == "__main__":
     asyncio.run(main())
