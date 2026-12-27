@@ -287,15 +287,33 @@ def log_admin(admin_id, action, details=""):
 # ==================== KEYBOARDS ====================
 
 def main_menu():
+    # Doimiy va ixcham menyu: muhim tugmalar pastda yashirinib qolmaydi.
     rows = [
         [KeyboardButton(text="🎮 MOD DO‘KONI")],
-        [KeyboardButton(text="🔎 QIDIRUV"), KeyboardButton(text="👤 MENING PROFILIM")],
-        [KeyboardButton(text="💳 BALANSIM"), KeyboardButton(text="📦 BUYURTMALARIM")],
-        [KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH")],
-        [KeyboardButton(text="📢 TELEGRAM KANAL"), KeyboardButton(text="💬 YORDAM")],
-        [KeyboardButton(text="🛠 ADMIN PANEL")],
+        [
+            KeyboardButton(text="🔎 QIDIRUV"),
+            KeyboardButton(text="👤 PROFILIM"),
+        ],
+        [
+            KeyboardButton(text="💳 BALANSIM"),
+            KeyboardButton(text="📦 BUYURTMALARIM"),
+        ],
+        [
+            KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH"),
+            KeyboardButton(text="💬 YORDAM"),
+        ],
+        [
+            KeyboardButton(text="📢 TELEGRAM KANAL"),
+            KeyboardButton(text="🛠 ADMIN PANEL"),
+        ],
     ]
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return ReplyKeyboardMarkup(
+        keyboard=rows,
+        resize_keyboard=True,
+        is_persistent=True,
+        one_time_keyboard=False,
+        input_field_placeholder="Bo‘limni tanlang..."
+    )
 
 def categories_kb(categories):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -537,7 +555,7 @@ async def cancel_order(call: CallbackQuery):
 
 router_profile = Router()
 
-@router_profile.message(F.text == "👤 MENING PROFILIM")
+@router_profile.message(F.text.in_({"👤 MENING PROFILIM", "👤 PROFILIM"}))
 async def profile_page(message: Message):
     u = profile(message.from_user.id)
     if not u:
