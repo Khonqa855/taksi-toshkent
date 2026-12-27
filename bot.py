@@ -40,7 +40,7 @@ MOD_PRICE = "5 000 so‘m"
 
 # Barcha o'yin modlari (Taksi Toshkent + yangi qo'shilganlar)
 GAME_MODS: dict[str, str] = {
-    "Taksi Toshkent": "https://cloud.mail.ru/public/c1Nf/SafWi1Njj",
+    "Taksi Toshkent": "https://5mod.ru/igry/arkady/39466-taxi-tashkent-car-simulator-140-mod-money.html",
     "Stick War Legacy": "https://happymod.cloud/download-stick-war-legacy-mod-unlimited-gems-2026-1-483-mod/com.maxgames.stickwarlegacy/",
     "Axes in Motion Racing": "https://happymod.cloud/axesinmotion-racing-mod-apk-7-8-5-mod/com.aim.racing/",
     "Roblox": "https://happymod.cloud/roblox-mod-apk-2-701-966-v2-702-613-mod/com.roblox.client/",
