@@ -346,7 +346,7 @@ async def start(message: Message, state: FSMContext):
         except ValueError: pass
     register_user(message.from_user, ref)
     await message.answer(
-        "🚕 <b>Taksi Toshkent MOD STORE</b>\\n\\nAssalomu alaykum! Premium MOD katalogidan o‘yin tanlang, buyurtma bering va holatini kuzating.",
+        "🚕 <b>Taksi Toshkent MOD STORE</b>\nKerakli o‘yinni tanlang.",
         reply_markup=main_menu()
     )
 
@@ -361,7 +361,7 @@ class SearchFlow(StatesGroup):
 async def shop(message: Message):
     top = message.text.startswith("🔥")
     games = get_games(order="sales DESC" if top else "created_at DESC", limit=8)
-    await message.answer("🔥 <b>TOP MODLAR</b>" if top else "🎮 <b>MOD DO‘KONI</b>\\nKategoriyani tanlang:", reply_markup=games_kb(games) if top else categories_kb(CATEGORIES))
+    await message.answer("🔥 <b>TOP MODLAR</b>" if top else "🎮 <b>MOD DO‘KONI</b>\nKategoriyani tanlang:", reply_markup=games_kb(games) if top else categories_kb(CATEGORIES))
 
 @router_shop.callback_query(F.data == "shop:categories")
 async def categories(call: CallbackQuery):
@@ -391,12 +391,12 @@ async def game_detail(call: CallbackQuery):
     g = get_game(game_id)
     if not g:
         await call.answer("O‘yin topilmadi", show_alert=True); return
-    text = (f"🎮 <b>{html.escape(g['name'])}</b>\\n\\n"
-            f"📂 Kategoriya: {html.escape(g['category'])}\\n"
-            f"📝 {html.escape(g['description'] or 'Tavsif mavjud emas')}\\n"
-            f"✨ MOD: {html.escape(g['mod_features'] or 'Ma’lumot mavjud emas')}\\n"
-            f"🔖 Versiya: {html.escape(g['version'] or 'Ko‘rsatilmagan')}\\n"
-            f"📦 Hajmi: {html.escape(g['file_size'] or 'Ko‘rsatilmagan')}\\n"
+    text = (f"🎮 <b>{html.escape(g['name'])}</b>\n"
+            f"📂 Kategoriya: {html.escape(g['category'])}\n"
+            f"📝 {html.escape(g['description'] or 'Tavsif mavjud emas')}\n"
+            f"✨ MOD: {html.escape(g['mod_features'] or 'Ma’lumot mavjud emas')}\n"
+            f"🔖 Versiya: {html.escape(g['version'] or 'Ko‘rsatilmagan')}\n"
+            f"📦 Hajmi: {html.escape(g['file_size'] or 'Ko‘rsatilmagan')}\n"
             f"💰 Narx: <b>{g['price']:,} so‘m</b>")
     if g["image_file_id"]:
         await call.message.answer_photo(g["image_file_id"], caption=text, reply_markup=game_detail_kb(game_id))
@@ -414,7 +414,7 @@ async def buy(call: CallbackQuery, state: FSMContext):
         await call.answer("O‘yin mavjud emas", show_alert=True); return
     oid, code, amount = create_order(call.from_user.id, gid)
     await state.update_data(order_id=oid)
-    await call.message.answer(f"🧾 Buyurtma: <code>{code}</code>\\n💰 Summa: <b>{amount:,} so‘m</b>\\nTo‘lov usulini tanlang:", reply_markup=payment_kb(oid))
+    await call.message.answer(f"🧾 Buyurtma: <code>{code}</code>\n💰 Summa: <b>{amount:,} so‘m</b>\nTo‘lov usulini tanlang:", reply_markup=payment_kb(oid))
     await call.answer("Buyurtma yaratildi")
 
 
@@ -456,10 +456,10 @@ async def choose_method(call: CallbackQuery, state: FSMContext):
     await state.update_data(order_id=oid, method=method)
     await state.set_state(PaymentFlow.receipt)
     await call.message.answer(
-        f"💳 <b>To‘lov rekvizitlari</b>\\n\\n"
-        f"🔢 Karta: <code>{html.escape(card)}</code>\\n👤 Egasi: <b>{html.escape(holder)}</b>\\n"
-        f"💰 Summa: <b>{order['amount']:,} so‘m</b>\\n\\n"
-        "To‘lovdan so‘ng chek rasmini yuboring. Click/Payme tugmalari hozircha manual chek tekshiruvi bilan ishlaydi."
+        f"💳 <b>To‘lov rekvizitlari</b>\n"
+        f"🔢 Karta: <code>{html.escape(card)}</code>\n👤 Egasi: <b>{html.escape(holder)}</b>\n"
+        f"💰 Summa: <b>{order['amount']:,} so‘m</b>\n"
+        "To‘lovdan so‘ng chek rasmini yuboring. "
     )
     await call.answer()
 
@@ -478,9 +478,9 @@ async def receipt(message: Message, state: FSMContext, bot: Bot):
     except ValueError as e:
         await message.answer(f"🚫 {e}"); await state.clear(); return
     await bot.send_message(config.admin_id,
-        f"💳 <b>Yangi to‘lov cheki</b>\\nFoydalanuvchi: <code>{message.from_user.id}</code>\\n"
-        f"Buyurtma: <code>{order['order_code']}</code>\\nO‘yin: <b>{html.escape(order['game_name'])}</b>\\n"
-        f"Summa: <b>{order['amount']:,} so‘m</b>\\nSHA-256: <code>{digest or 'mavjud emas'}</code>",
+        f"💳 <b>Yangi to‘lov cheki</b>\nFoydalanuvchi: <code>{message.from_user.id}</code>\n"
+        f"Buyurtma: <code>{order['order_code']}</code>\nO‘yin: <b>{html.escape(order['game_name'])}</b>\n"
+        f"Summa: <b>{order['amount']:,} so‘m</b>\nSHA-256: <code>{digest or 'mavjud emas'}</code>",
         reply_markup=admin_order_kb(oid))
     await bot.send_photo(config.admin_id, file_id, caption=f"Chek | {order['order_code']}")
     await state.clear()
@@ -497,8 +497,8 @@ async def orders(message: Message):
     rows = user_orders(message.from_user.id)
     if not rows:
         await message.answer("Hozircha buyurtmalaringiz yo‘q.", reply_markup=main_menu()); return
-    text = "📦 <b>Buyurtmalarim</b>\\n\\n" + "\\n".join(
-        f"• <code>{r['order_code']}</code> — {r['game_name']} — {r['amount']:,} so‘m\\n  {STATUS.get(r['status'],r['status'])}" for r in rows)
+    text = "📦 <b>Buyurtmalarim</b>\n" + "\n".join(
+        f"• <code>{r['order_code']}</code> — {r['game_name']} — {r['amount']:,} so‘m\n  {STATUS.get(r['status'],r['status'])}" for r in rows)
     await message.answer(text, reply_markup=main_menu())
 
 @router_orders.callback_query(F.data.startswith("admin:"))
@@ -513,7 +513,7 @@ async def admin_decision(call: CallbackQuery, bot):
     if not row:
         await call.answer("Buyurtma allaqachon ko‘rib chiqilgan", show_alert=True); return
     if action == "ok":
-        await bot.send_message(row["user_id"], f"✅ To‘lov tasdiqlandi!\\n🎮 {row['game_name']}\\n🔗 MOD: {row['mod_url']}")
+        await bot.send_message(row["user_id"], f"✅ To‘lov tasdiqlandi!\n🎮 {row['game_name']}\n🔗 MOD: {row['mod_url']}")
         mark_order_done(oid)
     else:
         await bot.send_message(row["user_id"], f"❌ To‘lov rad etildi. Savol uchun: {config.support_handle}")
@@ -549,9 +549,9 @@ async def profile_page(message: Message):
         await message.answer("Profil topilmadi."); return
     orders = user_orders(message.from_user.id,1000)
     await message.answer(
-        f"👤 <b>Profilim</b>\\n\\nIsm: {u['full_name']}\\nUsername: @{u['username'] or 'yo‘q'}\\n"
-        f"Telegram ID: <code>{u['user_id']}</code>\\nRo‘yxatdan o‘tgan: {u['joined_at']}\\n"
-        f"Balans: <b>{u['balance']:,} so‘m</b>\\nXaridlar: {sum(1 for x in orders if x['status']=='done')} ta\\n"
+        f"👤 <b>Profilim</b>\nIsm: {u['full_name']}\nUsername: @{u['username'] or 'yo‘q'}\n"
+        f"ID: <code>{u['user_id']}</code>\n"
+        f"Balans: <b>{u['balance']:,} so‘m</b>\nXaridlar: {sum(1 for x in orders if x['status']=='done')} ta\n"
         f"Takliflar: {referral_total(message.from_user.id)} ta",
         reply_markup=main_menu())
 
@@ -561,7 +561,7 @@ async def balance_page(message: Message):
     u = profile(message.from_user.id)
     amount = u["balance"] if u else 0
     await message.answer(
-        f"💳 <b>Balansim</b>\\n\\nJoriy balans: <b>{amount:,} so‘m</b>\\n\\n"
+        f"💳 <b>Balansim</b>\nJoriy balans: <b>{amount:,} so‘m</b>\n"
         "Balansni to‘ldirish uchun to‘lov chekini va Telegram ID raqamingizni admin bilan bog‘lanib yuboring. "
         "Admin tekshiruvisiz balans o‘zgarmaydi.",
         reply_markup=main_menu()
@@ -578,8 +578,8 @@ async def referral(message: Message, bot: Bot):
     link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
     count = referral_total(message.from_user.id)
     await message.answer(
-        f"🤝 <b>Do‘st taklif qilish</b>\\n\\nShaxsiy havolangiz:\\n<code>{link}</code>\\n"
-        f"👥 Takliflaringiz: <b>{count}</b>\\n\\nBonuslar admin tomonidan e’lon qilinadi.",
+        f"🤝 <b>Do‘st taklif qilish</b>\nShaxsiy havolangiz:\n<code>{link}</code>\n"
+        f"👥 Takliflaringiz: <b>{count}</b>\nDo‘stlaringizni havola orqali taklif qiling.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="📨 Do‘stga yuborish", url=f"https://t.me/share/url?url={link}")
         ]]))
@@ -621,7 +621,7 @@ async def legacy_payment_info(message: Message):
     card = get_setting("card_number", config.card_number)
     holder = get_setting("card_holder", config.card_holder)
     await message.answer(
-        "💳 <b>To‘lov rekvizitlari</b>\n\n"
+        "💳 <b>To‘lov rekvizitlari</b>\n"
         f"🔢 Karta: <code>{html.escape(card)}</code>\n"
         f"👤 Egasi: <b>{html.escape(holder)}</b>\n"
         f"💰 Mod narxi: <b>{config.default_price:,} so‘m</b>",
@@ -632,7 +632,7 @@ async def legacy_payment_info(message: Message):
 async def legacy_question_start(message: Message, state: FSMContext):
     await state.set_state(LegacyQuestionFlow.question)
     await message.answer(
-        "❓ <b>Savol berish</b>\n\nSavolingizni yozib yuboring. Admin javob beradi."
+        "❓ <b>Savol berish</b>\nSavolingizni yozib yuboring. Admin javob beradi."
     )
 
 @router_support.message(LegacyQuestionFlow.question)
@@ -644,7 +644,7 @@ async def legacy_question_receive(message: Message, state: FSMContext, bot: Bot)
         config.admin_id,
         "❓ <b>Yangi savol</b>\n"
         f"👤 {html.escape(message.from_user.full_name)}\n"
-        f"🆔 <code>{message.from_user.id}</code>\n\n"
+        f"🆔 <code>{message.from_user.id}</code>\n"
         f"💬 {html.escape(message.text or message.caption or '[media]')}\n"
         "<i>Javob berish uchun Reply qiling.</i>"
     )
@@ -661,7 +661,7 @@ async def legacy_question_receive(message: Message, state: FSMContext, bot: Bot)
 @router_support.message(F.text == "🏆 Kanal va hurmat")
 async def legacy_community(message: Message):
     await message.answer(
-        "🏆 <b>Taksi Toshkent hamjamiyati</b>\n\n"
+        "🏆 <b>Taksi Toshkent hamjamiyati</b>\n"
         "📢 Kanal va 💬 chatimizga qo‘shiling!",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=config.channel_url)],
@@ -684,9 +684,9 @@ async def panel(message: Message):
     if not is_admin(message.from_user.id): return
     s = admin_stats()
     await message.answer(
-        f"🛠 <b>ADMIN PANEL</b>\\n\\n👥 Foydalanuvchilar: {s['users']} (bugun {s['today_users']})\\n"
-        f"📦 Buyurtmalar: {s['orders']} (bugun {s['today_orders']})\\n"
-        f"💰 Tushum: {s['revenue']:,} so‘m\\n🟡 Kutilayotgan: {s['pending']}",
+        f"🛠 <b>ADMIN PANEL</b>\n👥 Foydalanuvchilar: {s['users']} (bugun {s['today_users']})\n"
+        f"📦 Buyurtmalar: {s['orders']} (bugun {s['today_orders']})\n"
+        f"💰 Tushum: {s['revenue']:,} so‘m\n🟡 Kutilayotgan: {s['pending']}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🎮 O‘yinlar",callback_data="adm:games")],
             [InlineKeyboardButton(text="➕ O‘yin qo‘shish",callback_data="adm:add")],
@@ -711,7 +711,7 @@ async def admin_actions(call: CallbackQuery, state: FSMContext):
                     ]]))
     elif action=="add":
         await state.set_state(AdminFlow.add_game)
-        await call.message.answer("Yangi o‘yinni quyidagi formatda yuboring:\\nNomi | Kategoriya | Narx | MOD_URL | Tavsif")
+        await call.message.answer("Yangi o‘yinni quyidagi formatda yuboring:\nNomi | Kategoriya | Narx | MOD_URL | Tavsif")
     await call.answer()
 
 @router_admin.callback_query(F.data.startswith("admprice:"))
@@ -756,14 +756,14 @@ def remember_reply_target(admin_message_id: int, target_user_id: int) -> None:
 async def send_admin_reply_payload(bot: Bot, target_user_id: int, reply_msg: Message) -> bool:
     header = "📩 <b>Admin javobi:</b>"
     if reply_msg.text:
-        await bot.send_message(target_user_id, f"{header}\n\n{html.escape(reply_msg.text)}")
+        await bot.send_message(target_user_id, f"{header}\n{html.escape(reply_msg.text)}")
         return True
     if reply_msg.photo:
-        caption = f"{header}\n\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
+        caption = f"{header}\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
         await bot.send_photo(target_user_id, reply_msg.photo[-1].file_id, caption=caption)
         return True
     if reply_msg.document:
-        caption = f"{header}\n\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
+        caption = f"{header}\n{html.escape(reply_msg.caption)}" if reply_msg.caption else header
         await bot.send_document(target_user_id, reply_msg.document.file_id, caption=caption)
         return True
     return False
@@ -793,9 +793,9 @@ class AdminActivityMiddleware(BaseMiddleware):
             log_text = (
                 "👁 <b>Faollik jurnali</b>\n"
                 f"👤 {html.escape(user.full_name)} (@{html.escape(user.username or 'yo‘q')})\n"
-                f"🆔 <code>{user.id}</code>\n\n"
-                f"💬 <b>Foydalanuvchi:</b>\n{user_text}\n\n"
-                f"🤖 <b>Bot javobi:</b>\n{answer_text}\n\n"
+                f"🆔 <code>{user.id}</code>\n"
+                f"💬 <b>Foydalanuvchi:</b>\n{user_text}\n"
+                f"🤖 <b>Bot javobi:</b>\n{answer_text}\n"
                 "<i>Javob yozish uchun ushbu xabarga Reply qiling.</i>"
             )
             try:
@@ -826,7 +826,7 @@ async def admin_get_mod_link(message: Message):
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
         names = "\n".join(f"• <code>{html.escape(n)}</code>" for n in LEGACY_GAMES)
-        await message.answer("🔗 <b>Mod havolasi</b>\n/mod O‘yin nomi\n\n" + names)
+        await message.answer("🔗 <b>Mod havolasi</b>\n/mod O‘yin nomi\n" + names)
         return
     q = parts[1].lower()
     match = next(((n, u[0]) for n, u in LEGACY_GAMES.items() if q in n.lower()), None)
