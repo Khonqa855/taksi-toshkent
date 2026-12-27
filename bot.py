@@ -523,7 +523,6 @@ async def admin_decision(call: CallbackQuery, bot):
 
 @router_orders.callback_query(F.data.startswith("cancel:"))
 async def cancel_order(call: CallbackQuery):
-    from database import db
     try:
         oid = int(call.data.split(":")[1])
     except ValueError:
@@ -573,7 +572,7 @@ async def balance_page(message: Message):
 
 router_referral = Router()
 
-@router_referral.message(F.text.in_({"🤝 DO‘ST TAKLIF QILISH","🎁 BONUSLAR"}))
+@router_referral.message(F.text.in_({"🤝 DO‘ST TAKLIF QILISH","🤝 Do‘st taklif qilish","🎁 BONUSLAR"}))
 async def referral(message: Message, bot: Bot):
     me = await bot.get_me()
     link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
@@ -600,6 +599,75 @@ async def channel(message: Message):
         InlineKeyboardButton(text="Kanalga o‘tish", url=config.channel_url)
     ]]))
 
+
+
+# ==================== ESKI TELEGRAM MENYUSI UCHUN MOSLIK ====================
+class LegacyQuestionFlow(StatesGroup):
+    question = State()
+
+@router_shop.message(F.text == "🎮 O‘yin modlari (5 ming)")
+async def legacy_games_menu(message: Message):
+    games = get_games(limit=30)
+    if not games:
+        await message.answer("Hozircha o‘yinlar mavjud emas.", reply_markup=main_menu())
+        return
+    await message.answer(
+        "🎮 <b>O‘yin modlari katalogi</b>\nKerakli o‘yinni tanlang:",
+        reply_markup=games_kb(games)
+    )
+
+@router_payments.message(F.text == "💳 To‘lov rekvizitlari")
+async def legacy_payment_info(message: Message):
+    card = get_setting("card_number", config.card_number)
+    holder = get_setting("card_holder", config.card_holder)
+    await message.answer(
+        "💳 <b>To‘lov rekvizitlari</b>\n\n"
+        f"🔢 Karta: <code>{html.escape(card)}</code>\n"
+        f"👤 Egasi: <b>{html.escape(holder)}</b>\n"
+        f"💰 Mod narxi: <b>{config.default_price:,} so‘m</b>",
+        reply_markup=main_menu()
+    )
+
+@router_support.message(F.text == "❓ Savol berish")
+async def legacy_question_start(message: Message, state: FSMContext):
+    await state.set_state(LegacyQuestionFlow.question)
+    await message.answer(
+        "❓ <b>Savol berish</b>\n\nSavolingizni yozib yuboring. Admin javob beradi."
+    )
+
+@router_support.message(LegacyQuestionFlow.question)
+async def legacy_question_receive(message: Message, state: FSMContext, bot: Bot):
+    if not message.from_user:
+        await state.clear()
+        return
+    sent = await bot.send_message(
+        config.admin_id,
+        "❓ <b>Yangi savol</b>\n"
+        f"👤 {html.escape(message.from_user.full_name)}\n"
+        f"🆔 <code>{message.from_user.id}</code>\n\n"
+        f"💬 {html.escape(message.text or message.caption or '[media]')}\n"
+        "<i>Javob berish uchun Reply qiling.</i>"
+    )
+    remember_reply_target(sent.message_id, message.from_user.id)
+    if not message.text:
+        forwarded = await message.forward(config.admin_id)
+        remember_reply_target(forwarded.message_id, message.from_user.id)
+    await state.clear()
+    await message.answer(
+        "✅ Savolingiz adminga yuborildi. Javobni shu bot orqali olasiz.",
+        reply_markup=main_menu()
+    )
+
+@router_support.message(F.text == "🏆 Kanal va hurmat")
+async def legacy_community(message: Message):
+    await message.answer(
+        "🏆 <b>Taksi Toshkent hamjamiyati</b>\n\n"
+        "📢 Kanal va 💬 chatimizga qo‘shiling!",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="📢 Kanalga o‘tish", url=config.channel_url)],
+            [InlineKeyboardButton(text="💬 Chatga kirish", url=os.getenv("CHAT_URL", "https://t.me/+B_ertA8edFkwOTcy"))]
+        ])
+    )
 
 # ==================== ADMIN HANDLERS ====================
 
