@@ -288,10 +288,10 @@ def log_admin(admin_id, action, details=""):
 
 def main_menu():
     rows = [
-        [KeyboardButton(text="🎮 MOD DO‘KONI"), KeyboardButton(text="🔥 TOP MODLAR")],
+        [KeyboardButton(text="🎮 MOD DO‘KONI")],
         [KeyboardButton(text="🔎 QIDIRUV"), KeyboardButton(text="👤 MENING PROFILIM")],
         [KeyboardButton(text="💳 BALANSIM"), KeyboardButton(text="📦 BUYURTMALARIM")],
-        [KeyboardButton(text="🎁 BONUSLAR"), KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH")],
+        [KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH")],
         [KeyboardButton(text="📢 TELEGRAM KANAL"), KeyboardButton(text="💬 YORDAM")],
         [KeyboardButton(text="🛠 ADMIN PANEL")],
     ]
@@ -304,9 +304,13 @@ def categories_kb(categories):
 
 def games_kb(games, page=0):
     rows = [[InlineKeyboardButton(text=f"{g['name']} — {g['price']:,} so‘m", callback_data=f"game:{g['id']}")] for g in games]
-    rows.append([InlineKeyboardButton(text="⬅️ Oldingi", callback_data=f"page:{max(0,page-1)}"),
-                 InlineKeyboardButton(text="Keyingi ➡️", callback_data=f"page:{page+1}")])
-    rows.append([InlineKeyboardButton(text="📂 Kategoriyalar", callback_data="shop:categories")])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"page:{page-1}"))
+    if len(games) >= 8:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"page:{page+1}"))
+    if nav:
+        rows.append(nav)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def game_detail_kb(game_id):
@@ -357,23 +361,14 @@ router_shop = Router()
 class SearchFlow(StatesGroup):
     query = State()
 
-@router_shop.message(F.text.in_({"🎮 MOD DO‘KONI","🔥 TOP MODLAR"}))
+@router_shop.message(F.text == "🎮 MOD DO‘KONI")
 async def shop(message: Message):
-    top = message.text.startswith("🔥")
-    games = get_games(order="sales DESC" if top else "created_at DESC", limit=8)
-    await message.answer("🔥 <b>TOP MODLAR</b>" if top else "🎮 <b>MOD DO‘KONI</b>\nKategoriyani tanlang:", reply_markup=games_kb(games) if top else categories_kb(CATEGORIES))
+    games = get_games(limit=8, offset=0)
+    if not games:
+        await message.answer("Hozircha o‘yinlar yo‘q.", reply_markup=main_menu())
+        return
+    await message.answer("🎮 <b>Barcha o‘yinlar</b>", reply_markup=games_kb(games, 0))
 
-@router_shop.callback_query(F.data == "shop:categories")
-async def categories(call: CallbackQuery):
-    await call.message.edit_text("📂 <b>Kategoriyalar</b>", reply_markup=categories_kb(CATEGORIES))
-    await call.answer()
-
-@router_shop.callback_query(F.data.startswith("cat:"))
-async def category(call: CallbackQuery):
-    cat = call.data[4:]
-    games = get_games(category=None if cat == "all" else cat, limit=8)
-    await call.message.edit_text("🎮 <b>O‘yinlar ro‘yxati</b>", reply_markup=games_kb(games))
-    await call.answer()
 
 @router_shop.callback_query(F.data.startswith("page:"))
 async def page(call: CallbackQuery):
@@ -560,19 +555,14 @@ async def profile_page(message: Message):
 async def balance_page(message: Message):
     u = profile(message.from_user.id)
     amount = u["balance"] if u else 0
-    await message.answer(
-        f"💳 <b>Balansim</b>\nJoriy balans: <b>{amount:,} so‘m</b>\n"
-        "Balansni to‘ldirish uchun to‘lov chekini va Telegram ID raqamingizni admin bilan bog‘lanib yuboring. "
-        "Admin tekshiruvisiz balans o‘zgarmaydi.",
-        reply_markup=main_menu()
-    )
+    await message.answer(f"💳 Balansingiz: <b>{amount:,} so‘m</b>", reply_markup=main_menu())
 
 
 # ==================== REFERRAL HANDLERS ====================
 
 router_referral = Router()
 
-@router_referral.message(F.text.in_({"🤝 DO‘ST TAKLIF QILISH","🤝 Do‘st taklif qilish","🎁 BONUSLAR"}))
+@router_referral.message(F.text.in_({"🤝 DO‘ST TAKLIF QILISH","🤝 Do‘st taklif qilish"}))
 async def referral(message: Message, bot: Bot):
     me = await bot.get_me()
     link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
@@ -590,8 +580,9 @@ async def referral(message: Message, bot: Bot):
 router_support = Router()
 
 @router_support.message(F.text == "💬 YORDAM")
-async def help_page(message: Message):
-    await message.answer(f"💬 Savol yoki muammo bo‘lsa admin bilan bog‘laning: {config.support_handle}", reply_markup=main_menu())
+async def help_page(message: Message, state: FSMContext):
+    await state.set_state(LegacyQuestionFlow.question)
+    await message.answer("💬 Savol yoki muammoingizni shu yerga yozib qoldiring.")
 
 @router_support.message(F.text == "📢 TELEGRAM KANAL")
 async def channel(message: Message):
@@ -654,7 +645,7 @@ async def legacy_question_receive(message: Message, state: FSMContext, bot: Bot)
         remember_reply_target(forwarded.message_id, message.from_user.id)
     await state.clear()
     await message.answer(
-        "✅ Savolingiz adminga yuborildi. Javobni shu bot orqali olasiz.",
+        "✅ Yuborildi. Admin javobini shu botdan olasiz.",
         reply_markup=main_menu()
     )
 
@@ -862,7 +853,7 @@ async def cancel_pending_text(message: Message, state: FSMContext):
 
 # ==================== ISHGA TUSHIRISH ====================
 dp = Dispatcher()
-dp.message.outer_middleware(AdminActivityMiddleware())
+# Faqat yordam orqali yuborilgan savollar adminga uzatiladi.
 for r in (router_start, router_shop, router_payments, router_orders,
           router_profile, router_referral, router_support, router_admin):
     dp.include_router(r)
