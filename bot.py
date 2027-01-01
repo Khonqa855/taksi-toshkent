@@ -277,16 +277,43 @@ def admin_games():
 def set_game_price(game_id, price):
     with db() as c: c.execute("UPDATE games SET price=? WHERE id=?", (price,game_id))
 
-def add_game(name, category, price, url, description=""):
+def add_game(name, category, price, url, description="", mod_features=""):
     with db() as c:
-        c.execute("INSERT INTO games(name,category,price,mod_url,description) VALUES(?,?,?,?,?)", (name,category,price,url,description))
+        c.execute(
+            "INSERT INTO games(name,category,price,mod_url,description,mod_features) VALUES(?,?,?,?,?,?)",
+            (name, category, price, url, description, mod_features)
+        )
+
+
+def update_game_field(game_id, field, value):
+    allowed = {"name", "category", "price", "mod_url", "description", "mod_features"}
+    if field not in allowed:
+        raise ValueError("Noto‘g‘ri maydon.")
+    with db() as c:
+        c.execute(f"UPDATE games SET {field}=? WHERE id=?", (value, game_id))
+        if c.total_changes == 0:
+            raise ValueError("O‘yin topilmadi.")
+
+
+def delete_game(game_id):
+    with db() as c:
+        row = c.execute("SELECT name FROM games WHERE id=?", (game_id,)).fetchone()
+        if not row:
+            return None
+        # Orders reference games; hide instead of hard-delete if purchase history exists.
+        used = c.execute("SELECT 1 FROM orders WHERE game_id=? LIMIT 1", (game_id,)).fetchone()
+        if used:
+            c.execute("UPDATE games SET visible=0 WHERE id=?", (game_id,))
+        else:
+            c.execute("DELETE FROM games WHERE id=?", (game_id,))
+        return row["name"]
 
 def log_admin(admin_id, action, details=""):
     with db() as c: c.execute("INSERT INTO admin_logs(admin_id,action,details) VALUES(?,?,?)", (admin_id,action,details))
 
 # ==================== KEYBOARDS ====================
 
-def main_menu():
+def main_menu(show_admin=False):
     # Doimiy va ixcham menyu: muhim tugmalar pastda yashirinib qolmaydi.
     rows = [
         [KeyboardButton(text="🎮 MOD DO‘KONI")],
@@ -302,11 +329,10 @@ def main_menu():
             KeyboardButton(text="🤝 DO‘ST TAKLIF QILISH"),
             KeyboardButton(text="💬 YORDAM"),
         ],
-        [
-            KeyboardButton(text="📢 TELEGRAM KANAL"),
-            KeyboardButton(text="🛠 ADMIN PANEL"),
-        ],
+        [KeyboardButton(text="📢 TELEGRAM KANAL")],
     ]
+    if show_admin:
+        rows.append([KeyboardButton(text="🛠 ADMIN PANEL")])
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
@@ -369,7 +395,7 @@ async def start(message: Message, state: FSMContext):
     register_user(message.from_user, ref)
     await message.answer(
         "🚕 <b>Taksi Toshkent MOD STORE</b>\nKerakli o‘yinni tanlang.",
-        reply_markup=main_menu()
+        reply_markup=main_menu(show_admin=is_admin(message.from_user.id))
     )
 
 
@@ -689,6 +715,7 @@ class AdminFlow(StatesGroup):
     add_game_url = State()
     add_game_description = State()
     add_game_confirm = State()
+    edit_game_value = State()
 
 
 def admin_categories_kb():
@@ -736,14 +763,178 @@ async def admin_actions(call: CallbackQuery, state: FSMContext):
             if not rows: await call.message.answer("O‘yin yo‘q.")
             for g in rows:
                 await call.message.answer(f"🎮 <b>{html.escape(g['name'])}</b> | {g['price']:,} so‘m | ID <code>{g['id']}</code>",
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                        InlineKeyboardButton(text="💰 Narxni o‘zgartirish",callback_data=f"admprice:{g['id']}")
-                    ]]))
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="✏️ O‘yinni tahrirlash", callback_data=f"admedit:{g['id']}")],
+                        [InlineKeyboardButton(text="🗑 O‘yinni olib tashlash", callback_data=f"admdelete:{g['id']}")],
+                    ]))
     elif action=="add":
         await state.clear()
         await state.set_state(AdminFlow.add_game_name)
-        await call.message.answer("🎮 <b>Yangi o‘yin qo‘shish</b>\\n\\n1/5. O‘yin nomini yuboring:")
+        await call.message.answer("🎮 <b>Yangi o‘yin qo‘shish</b>\n\n1/5. O‘yin nomini yuboring:")
     await call.answer()
+
+@router_admin.callback_query(F.data.startswith("admedit:"))
+async def edit_game_menu(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    try:
+        gid = int(call.data.split(":")[1])
+    except ValueError:
+        await call.answer("O‘yin ID xato", show_alert=True)
+        return
+    with db() as conn:
+        game = conn.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
+    if not game:
+        await call.answer("O‘yin topilmadi", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(edit_game_id=gid)
+    await call.message.answer(
+        f"✏️ <b>{html.escape(game['name'])}</b> — qaysi ma’lumotni o‘zgartiramiz?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🎮 Nomi", callback_data="admf:name"),
+             InlineKeyboardButton(text="📂 Kategoriya", callback_data="admf:category")],
+            [InlineKeyboardButton(text="💰 Narxi", callback_data="admf:price"),
+             InlineKeyboardButton(text="🔗 MOD_URL", callback_data="admf:mod_url")],
+            [InlineKeyboardButton(text="📝 Tavsifi", callback_data="admf:description")],
+            [InlineKeyboardButton(text="✨ MOD nimalar qiladi?", callback_data="admf:mod_features")],
+        ])
+    )
+    await call.answer()
+
+
+@router_admin.callback_query(F.data.startswith("admf:"))
+async def edit_game_field_start(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    field = call.data.split(":", 1)[1]
+    if field == "category":
+        rows = [[InlineKeyboardButton(text=f"🎮 {cat}", callback_data=f"admeditcat:{i}")]
+                for i, cat in enumerate(CATEGORIES)]
+        await call.message.answer("Yangi kategoriyani tanlang:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await call.answer()
+        return
+    prompts = {
+        "name": "Yangi o‘yin nomini yuboring:",
+        "price": "Yangi narxni raqam bilan yuboring:",
+        "mod_url": "Yangi MOD_URL havolasini yuboring:",
+        "description": "Yangi tavsifni yuboring:",
+        "mod_features": "MOD nimalar qilishini yozing. Masalan: cheksiz pul, barcha mashinalar ochiq.",
+    }
+    if field not in prompts:
+        await call.answer("Maydon topilmadi", show_alert=True)
+        return
+    await state.update_data(edit_field=field)
+    await state.set_state(AdminFlow.edit_game_value)
+    await call.message.answer(prompts[field])
+    await call.answer()
+
+
+@router_admin.callback_query(F.data.startswith("admeditcat:"))
+async def edit_game_category(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    data = await state.get_data()
+    if "edit_game_id" not in data:
+        await call.answer("Tahrirlash muddati tugagan", show_alert=True)
+        return
+    try:
+        category = CATEGORIES[int(call.data.split(":")[1])]
+        update_game_field(data["edit_game_id"], "category", category)
+    except (ValueError, IndexError) as exc:
+        await call.answer(str(exc) or "Kategoriya xato", show_alert=True)
+        return
+    log_admin(call.from_user.id, "game_edit", f"{data['edit_game_id']}:category")
+    await call.message.answer(f"✅ Kategoriya yangilandi: {html.escape(category)}")
+    await call.answer("Saqlandi")
+
+
+@router_admin.message(AdminFlow.edit_game_value)
+async def edit_game_value_save(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    data = await state.get_data()
+    field = data.get("edit_field")
+    value = (message.text or "").strip()
+    if not value:
+        await message.answer("Qiymat bo‘sh bo‘lmasin. Qayta yuboring.")
+        return
+    if field == "price":
+        try:
+            value = int(value.replace(" ", "").replace(",", ""))
+            if value <= 0:
+                raise ValueError
+        except ValueError:
+            await message.answer("Narxni 0 dan katta butun son bilan yuboring.")
+            return
+    elif field == "mod_url" and not value.startswith(("https://", "http://")):
+        await message.answer("To‘liq havola yuboring (https:// bilan).")
+        return
+    try:
+        update_game_field(data["edit_game_id"], field, value)
+    except sqlite3.IntegrityError:
+        await message.answer("Bu nomdagi o‘yin allaqachon mavjud.")
+        return
+    log_admin(message.from_user.id, "game_edit", f"{data['edit_game_id']}:{field}")
+    await state.clear()
+    await message.answer("✅ O‘yin ma’lumoti yangilandi.")
+
+
+@router_admin.callback_query(F.data.startswith("admdelete:"))
+async def delete_game_prompt(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    try:
+        gid = int(call.data.split(":")[1])
+    except ValueError:
+        await call.answer("ID xato", show_alert=True)
+        return
+    with db() as conn:
+        game = conn.execute("SELECT name FROM games WHERE id=?", (gid,)).fetchone()
+    if not game:
+        await call.answer("O‘yin topilmadi", show_alert=True)
+        return
+    await call.message.answer(
+        f"🗑 <b>{html.escape(game['name'])}</b> o‘yinini do‘kondan olib tashlaysizmi?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Ha, olib tashla", callback_data=f"admdeleteyes:{gid}"),
+            InlineKeyboardButton(text="❌ Yo‘q", callback_data="admdeletecancel")
+        ]])
+    )
+    await call.answer()
+
+
+@router_admin.callback_query(F.data.startswith("admdeleteyes:"))
+async def delete_game_confirm(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    try:
+        gid = int(call.data.split(":")[1])
+        name = delete_game(gid)
+    except ValueError:
+        name = None
+    if not name:
+        await call.answer("O‘yin topilmadi", show_alert=True)
+        return
+    log_admin(call.from_user.id, "game_delete", name)
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.message.answer(f"🗑 «{html.escape(name)}» do‘kondan olib tashlandi.")
+    await call.answer("Olib tashlandi")
+
+
+@router_admin.callback_query(F.data == "admdeletecancel")
+async def delete_game_cancel(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.answer("Bekor qilindi")
+
 
 @router_admin.callback_query(F.data.startswith("admprice:"))
 async def price_start(call: CallbackQuery, state: FSMContext):
@@ -791,7 +982,7 @@ async def add_game_category_step(call: CallbackQuery, state: FSMContext):
         return
     await state.update_data(new_game_category=category)
     await state.set_state(AdminFlow.add_game_price)
-    await call.message.answer(f"✅ Kategoriya: <b>{html.escape(category)}</b>\\n\\n💰 3/5. O‘yin narxini so‘mda yuboring:")
+    await call.message.answer(f"✅ Kategoriya: <b>{html.escape(category)}</b>\n\n💰 3/5. O‘yin narxini so‘mda yuboring:")
     await call.answer()
 
 
@@ -823,8 +1014,9 @@ async def add_game_url_step(message: Message, state: FSMContext):
     await state.update_data(new_game_url=url)
     await state.set_state(AdminFlow.add_game_description)
     await message.answer(
-        "📝 5/5. O‘yin tavsifini yuboring.\\n"
-        "Agar tavsif kerak bo‘lmasa, «Tavsifsiz» tugmasini bosing.",
+        "📝 Oxirgi qadam: tavsif va MOD imkoniyatlarini bitta xabarda yozing.\n"
+        "Masalan: «Poyga o‘yini. MOD: cheksiz pul, barcha mashinalar ochiq».\n"
+        "Kerak bo‘lmasa «Tavsifsiz» deb yozing.",
         reply_markup=ReplyKeyboardMarkup(
             keyboard=[[KeyboardButton(text="Tavsifsiz")], [KeyboardButton(text="❌ Bekor qilish")]],
             resize_keyboard=True,
@@ -847,16 +1039,23 @@ async def add_game_description_step(message: Message, state: FSMContext):
         return
     if description.lower() == "tavsifsiz":
         description = ""
-    await state.update_data(new_game_description=description)
+        mod_features = ""
+    elif "MOD:" in description.upper():
+        split_at = description.upper().find("MOD:")
+        mod_features = description[split_at + 4:].strip()
+        description = description[:split_at].strip()
+    else:
+        mod_features = description
+    await state.update_data(new_game_description=description, new_game_mod_features=mod_features)
     data = await state.get_data()
     await state.set_state(AdminFlow.add_game_confirm)
     summary = (
-        "📋 <b>O‘yin ma’lumotlarini tekshiring:</b>\\n\\n"
-        f"🎮 Nomi: <b>{html.escape(data['new_game_name'])}</b>\\n"
-        f"📂 Kategoriya: <b>{html.escape(data['new_game_category'])}</b>\\n"
-        f"💰 Narx: <b>{data['new_game_price']:,} so‘m</b>\\n"
-        f"🔗 MOD_URL: {html.escape(data['new_game_url'])}\\n"
-        f"📝 Tavsif: {html.escape(description or 'Tavsifsiz')}\\n\\n"
+        "📋 <b>O‘yin ma’lumotlarini tekshiring:</b>\n\n"
+        f"🎮 Nomi: <b>{html.escape(data['new_game_name'])}</b>\n"
+        f"📂 Kategoriya: <b>{html.escape(data['new_game_category'])}</b>\n"
+        f"💰 Narx: <b>{data['new_game_price']:,} so‘m</b>\n"
+        f"🔗 MOD_URL: {html.escape(data['new_game_url'])}\n"
+        f"📝 Tavsif: {html.escape(description or 'Tavsifsiz')}\n\n"
         "Ma’lumotlar to‘g‘rimi?"
     )
     await message.answer(summary, reply_markup=admin_game_confirm_kb())
@@ -873,7 +1072,8 @@ async def add_game_confirm(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     try:
         add_game(data["new_game_name"], data["new_game_category"], data["new_game_price"],
-                 data["new_game_url"], data.get("new_game_description", ""))
+                 data["new_game_url"], data.get("new_game_description", ""),
+                 data.get("new_game_mod_features", ""))
     except sqlite3.IntegrityError:
         await state.clear()
         await call.message.answer("❌ Bu nomdagi o‘yin bazada mavjud. Boshqa nom bilan qayta qo‘shing.", reply_markup=main_menu())
