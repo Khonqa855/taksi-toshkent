@@ -683,7 +683,28 @@ async def legacy_community(message: Message):
 router_admin = Router()
 class AdminFlow(StatesGroup):
     price = State()
-    add_game = State()
+    add_game_name = State()
+    add_game_category = State()
+    add_game_price = State()
+    add_game_url = State()
+    add_game_description = State()
+    add_game_confirm = State()
+
+
+def admin_categories_kb():
+    rows = [
+        [InlineKeyboardButton(text=f"🎮 {cat}", callback_data=f"admgcat:{i}")]
+        for i, cat in enumerate(CATEGORIES)
+    ]
+    rows.append([InlineKeyboardButton(text="❌ Bekor qilish", callback_data="admgcancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_game_confirm_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ O‘yinni qo‘shish", callback_data="admgconfirm")],
+        [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="admgcancel")]
+    ])
 
 def is_admin(uid): return uid == config.admin_id
 
@@ -719,8 +740,9 @@ async def admin_actions(call: CallbackQuery, state: FSMContext):
                         InlineKeyboardButton(text="💰 Narxni o‘zgartirish",callback_data=f"admprice:{g['id']}")
                     ]]))
     elif action=="add":
-        await state.set_state(AdminFlow.add_game)
-        await call.message.answer("Yangi o‘yinni quyidagi formatda yuboring:\nNomi | Kategoriya | Narx | MOD_URL | Tavsif")
+        await state.clear()
+        await state.set_state(AdminFlow.add_game_name)
+        await call.message.answer("🎮 <b>Yangi o‘yin qo‘shish</b>\\n\\n1/5. O‘yin nomini yuboring:")
     await call.answer()
 
 @router_admin.callback_query(F.data.startswith("admprice:"))
@@ -740,17 +762,148 @@ async def price_save(message: Message, state: FSMContext):
     gid=(await state.get_data())["game_id"]; set_game_price(gid,price); log_admin(message.from_user.id,"game_price",f"{gid}:{price}")
     await state.clear(); await message.answer("✅ Narx yangilandi.")
 
-@router_admin.message(AdminFlow.add_game)
-async def add_game_save(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id): return
-    parts=(message.text or "").split("|",4)
-    if len(parts)!=5:
-        await message.answer("Format: Nomi | Kategoriya | Narx | MOD_URL | Tavsif"); return
-    name,cat,price,url,desc=[x.strip() for x in parts]
-    try: add_game(name,cat,int(price),url,desc)
-    except Exception as e: await message.answer(f"Qo‘shilmadi: {html.escape(str(e))}"); return
-    log_admin(message.from_user.id,"game_add",name)
-    await state.clear(); await message.answer("✅ O‘yin qo‘shildi.")
+@router_admin.message(AdminFlow.add_game_name)
+async def add_game_name_step(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    name = (message.text or "").strip()
+    if not name:
+        await message.answer("O‘yin nomini matn ko‘rinishida yuboring.")
+        return
+    await state.update_data(new_game_name=name)
+    await state.set_state(AdminFlow.add_game_category)
+    await message.answer("📂 2/5. O‘yin kategoriyasini tanlang:", reply_markup=admin_categories_kb())
+
+
+@router_admin.callback_query(F.data.startswith("admgcat:"))
+async def add_game_category_step(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    try:
+        index = int(call.data.split(":", 1)[1])
+        category = CATEGORIES[index]
+    except (ValueError, IndexError):
+        await call.answer("Kategoriya noto‘g‘ri", show_alert=True)
+        return
+    if await state.get_state() != AdminFlow.add_game_category.state:
+        await call.answer("Bu amal eskirgan. Qaytadan boshlang.", show_alert=True)
+        return
+    await state.update_data(new_game_category=category)
+    await state.set_state(AdminFlow.add_game_price)
+    await call.message.answer(f"✅ Kategoriya: <b>{html.escape(category)}</b>\\n\\n💰 3/5. O‘yin narxini so‘mda yuboring:")
+    await call.answer()
+
+
+@router_admin.message(AdminFlow.add_game_price)
+async def add_game_price_step(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    try:
+        price = int((message.text or "").strip().replace(" ", "").replace(",", ""))
+    except ValueError:
+        await message.answer("Narxni faqat raqam bilan yuboring. Masalan: 5000")
+        return
+    if price <= 0:
+        await message.answer("Narx 0 dan katta bo‘lishi kerak.")
+        return
+    await state.update_data(new_game_price=price)
+    await state.set_state(AdminFlow.add_game_url)
+    await message.answer("🔗 4/5. MOD_URL havolasini yuboring (https:// bilan boshlansin):")
+
+
+@router_admin.message(AdminFlow.add_game_url)
+async def add_game_url_step(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = (message.text or "").strip()
+    if not (url.startswith("https://") or url.startswith("http://")):
+        await message.answer("Havola noto‘g‘ri. To‘liq MOD_URL yuboring (https:// bilan).")
+        return
+    await state.update_data(new_game_url=url)
+    await state.set_state(AdminFlow.add_game_description)
+    await message.answer(
+        "📝 5/5. O‘yin tavsifini yuboring.\\n"
+        "Agar tavsif kerak bo‘lmasa, «Tavsifsiz» tugmasini bosing.",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Tavsifsiz")], [KeyboardButton(text="❌ Bekor qilish")]],
+            resize_keyboard=True,
+            one_time_keyboard=True
+        )
+    )
+
+
+@router_admin.message(AdminFlow.add_game_description)
+async def add_game_description_step(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    description = (message.text or "").strip()
+    if not description:
+        await message.answer("Tavsifni yozing yoki «Tavsifsiz» tugmasini bosing.")
+        return
+    if description == "❌ Bekor qilish":
+        await state.clear()
+        await message.answer("O‘yin qo‘shish bekor qilindi.", reply_markup=main_menu())
+        return
+    if description.lower() == "tavsifsiz":
+        description = ""
+    await state.update_data(new_game_description=description)
+    data = await state.get_data()
+    await state.set_state(AdminFlow.add_game_confirm)
+    summary = (
+        "📋 <b>O‘yin ma’lumotlarini tekshiring:</b>\\n\\n"
+        f"🎮 Nomi: <b>{html.escape(data['new_game_name'])}</b>\\n"
+        f"📂 Kategoriya: <b>{html.escape(data['new_game_category'])}</b>\\n"
+        f"💰 Narx: <b>{data['new_game_price']:,} so‘m</b>\\n"
+        f"🔗 MOD_URL: {html.escape(data['new_game_url'])}\\n"
+        f"📝 Tavsif: {html.escape(description or 'Tavsifsiz')}\\n\\n"
+        "Ma’lumotlar to‘g‘rimi?"
+    )
+    await message.answer(summary, reply_markup=admin_game_confirm_kb())
+
+
+@router_admin.callback_query(F.data == "admgconfirm")
+async def add_game_confirm(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    if await state.get_state() != AdminFlow.add_game_confirm.state:
+        await call.answer("Tasdiqlash muddati tugagan. Qaytadan boshlang.", show_alert=True)
+        return
+    data = await state.get_data()
+    try:
+        add_game(data["new_game_name"], data["new_game_category"], data["new_game_price"],
+                 data["new_game_url"], data.get("new_game_description", ""))
+    except sqlite3.IntegrityError:
+        await state.clear()
+        await call.message.answer("❌ Bu nomdagi o‘yin bazada mavjud. Boshqa nom bilan qayta qo‘shing.", reply_markup=main_menu())
+        await call.answer()
+        return
+    except Exception as exc:
+        await call.answer("Saqlashda xatolik", show_alert=True)
+        await call.message.answer(f"❌ O‘yin qo‘shilmadi: {html.escape(str(exc))}")
+        return
+    log_admin(call.from_user.id, "game_add", data["new_game_name"])
+    await state.clear()
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.message.answer("✅ O‘yin muvaffaqiyatli qo‘shildi!", reply_markup=main_menu())
+    await call.answer("Saqlandi!")
+
+
+@router_admin.callback_query(F.data == "admgcancel")
+async def add_game_cancel(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat yo‘q", show_alert=True)
+        return
+    await state.clear()
+    await call.message.answer("↩️ O‘yin qo‘shish bekor qilindi.", reply_markup=main_menu())
+    await call.answer("Bekor qilindi")
+
+
+@router_admin.message(F.from_user.id == config.admin_id, F.text == "❌ Bekor qilish")
+async def add_game_cancel_text(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("↩️ O‘yin qo‘shish bekor qilindi.", reply_markup=main_menu())
 
 
 # ==================== QO'SHIMCHA ESKI BOT FUNKSIYALARI ====================
